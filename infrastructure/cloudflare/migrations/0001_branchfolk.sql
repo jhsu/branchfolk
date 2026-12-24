@@ -1,0 +1,22 @@
+-- D1 stores ordinary relational records. Original imports and media live in private R2.
+CREATE TABLE branchfolk_state(id INTEGER PRIMARY KEY CHECK(id=1), revision INTEGER NOT NULL CHECK(revision>=0));
+INSERT INTO branchfolk_state VALUES(1,0);
+CREATE TABLE trees(id TEXT PRIMARY KEY, owner TEXT NOT NULL, digest TEXT NOT NULL, title TEXT NOT NULL, example INTEGER NOT NULL, revision INTEGER NOT NULL DEFAULT 0, policy_version INTEGER NOT NULL DEFAULT 1, metadata TEXT NOT NULL, UNIQUE(owner,digest));
+CREATE TABLE people(uid TEXT PRIMARY KEY, tree TEXT NOT NULL REFERENCES trees(id), position INTEGER NOT NULL, xref TEXT NOT NULL, version INTEGER NOT NULL, record TEXT NOT NULL, UNIQUE(tree,position), UNIQUE(tree,xref));
+CREATE TABLE media(uid TEXT PRIMARY KEY, tree TEXT NOT NULL REFERENCES trees(id), position INTEGER NOT NULL, record TEXT NOT NULL, UNIQUE(tree,position));
+CREATE TABLE changes(operation TEXT PRIMARY KEY, tree TEXT NOT NULL REFERENCES trees(id), revision INTEGER NOT NULL, person TEXT NOT NULL REFERENCES people(uid), actor TEXT NOT NULL, payload TEXT NOT NULL, created INTEGER DEFAULT(unixepoch()), UNIQUE(tree,revision));
+CREATE TABLE google_flows(state TEXT PRIMARY KEY, proof TEXT NOT NULL, mode TEXT NOT NULL, login TEXT, username TEXT, invitation TEXT, expires INTEGER NOT NULL);
+CREATE TABLE attachments(object TEXT PRIMARY KEY, tree TEXT REFERENCES trees(id), content TEXT NOT NULL);
+CREATE TABLE discarded(object TEXT PRIMARY KEY);
+CREATE TABLE users(id TEXT PRIMARY KEY, username TEXT NOT NULL UNIQUE, display TEXT NOT NULL, admin INTEGER NOT NULL DEFAULT 0, created INTEGER DEFAULT(unixepoch()));
+CREATE TABLE identities(user TEXT REFERENCES users(id), provider TEXT, subject TEXT, verifier TEXT, PRIMARY KEY(provider,subject), UNIQUE(user,provider));
+CREATE TABLE sessions(hash TEXT PRIMARY KEY, user TEXT REFERENCES users(id), expires INTEGER NOT NULL, kind TEXT NOT NULL, created INTEGER DEFAULT(unixepoch()));
+CREATE TABLE disabled(user TEXT PRIMARY KEY REFERENCES users(id));
+CREATE TABLE approvals(challenge TEXT PRIMARY KEY,user TEXT REFERENCES users(id),expires INTEGER NOT NULL);
+CREATE TABLE sync_approvals(challenge TEXT PRIMARY KEY REFERENCES approvals(challenge) ON DELETE CASCADE);
+CREATE TABLE attempts(username TEXT PRIMARY KEY, failures INTEGER, until_time INTEGER);
+CREATE TABLE archived_trees(tree TEXT PRIMARY KEY REFERENCES trees(id));
+CREATE TABLE memberships(tree TEXT REFERENCES trees(id), user TEXT REFERENCES users(id), policy TEXT NOT NULL, PRIMARY KEY(tree,user));
+CREATE TABLE invitations(hash TEXT PRIMARY KEY, tree TEXT REFERENCES trees(id), username TEXT, policy TEXT, expires INTEGER, issuer TEXT REFERENCES users(id), UNIQUE(tree,username));
+CREATE TABLE proposals(id TEXT PRIMARY KEY, tree TEXT REFERENCES trees(id), author TEXT REFERENCES users(id), person TEXT REFERENCES people(uid), base INTEGER, details TEXT, UNIQUE(tree,author,person));
+CREATE TABLE audit(id INTEGER PRIMARY KEY, actor TEXT, action TEXT, tree TEXT, subject TEXT, created INTEGER DEFAULT(unixepoch()));

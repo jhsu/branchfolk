@@ -3,8 +3,8 @@ Package {
     entry: "server.main"
     caps: [.Stdio, .Fs, .Env, .Clock, .Net, .Process, .Random, .Scheduler]
     ffi: Ffi {
-        symbols: ["family_password_*","family_google_request","family_object","family_bucket_configured"]
-        common: Link { c_sources: ["password.c","r2.c","google.c"] }
+        symbols: ["family_password_*","family_google_request","family_d1_*","family_object","family_bucket_configured"]
+        common: Link { c_sources: ["password.c","r2.c","d1.c","google.c"] }
         macos: Link { libs: ["curl"], frameworks: ["Security"] }
         linux: Link { libs: ["crypto","curl"] }
     }

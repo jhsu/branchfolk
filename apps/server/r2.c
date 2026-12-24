@@ -14,7 +14,13 @@ static size_t receive(void *src, size_t size, size_t n, void *ptr) {
 }
 
 // Private, path-style S3 API. No redirects or user-controlled endpoints.
+static int use_binding(void) {
+    const char *flag=getenv("BRANCHFOLK_CONTAINER");
+    return flag && !strcmp(flag,"1");
+}
+
 int32_t family_bucket_configured(void) {
+    if (use_binding()) return 1;
     const char *account=getenv("R2_ACCOUNT_ID"), *bucket=getenv("R2_BUCKET");
     const char *user=getenv("R2_ACCESS_KEY_ID"), *secret=getenv("R2_SECRET_ACCESS_KEY");
     if (!account || !bucket || !user || !secret || !*user || !*secret ||
@@ -30,7 +36,8 @@ int64_t family_object(int32_t op, const char *key, size_t n, const char *sha, si
     const char *account=getenv("R2_ACCOUNT_ID"), *bucket=getenv("R2_BUCKET");
     const char *user=getenv("R2_ACCESS_KEY_ID"), *secret=getenv("R2_SECRET_ACCESS_KEY");
     char url[256], hash[100];
-    snprintf(url,sizeof url,"https://%s.r2.cloudflarestorage.com/%s/attachments/%.64s",account,bucket,key);
+    if (use_binding()) snprintf(url,sizeof url,"http://storage.internal/attachments/%.64s",key);
+    else snprintf(url,sizeof url,"https://%s.r2.cloudflarestorage.com/%s/attachments/%.64s",account,bucket,key);
     snprintf(hash,sizeof hash,"x-amz-content-sha256: %.64s",sha);
     CURL *curl=curl_easy_init();
     if (!curl) return -1;
@@ -40,10 +47,13 @@ int64_t family_object(int32_t op, const char *key, size_t n, const char *sha, si
     long status=0;
 #define SET(opt,val) if (curl_easy_setopt(curl,CURLOPT_##opt,val)!=CURLE_OK) goto done
     SET(URL,url);
-    SET(AWS_SIGV4,"aws:amz:auto:s3");
-    SET(USERNAME,user);
-    SET(PASSWORD,secret);
-    SET(HTTPHEADER,headers);
+    if (use_binding()) { SET(PROXY,""); }
+    else {
+        SET(AWS_SIGV4,"aws:amz:auto:s3");
+        SET(USERNAME,user);
+        SET(PASSWORD,secret);
+        SET(HTTPHEADER,headers);
+    }
     SET(WRITEFUNCTION,receive);
     SET(WRITEDATA,&sink);
     SET(CONNECTTIMEOUT,5L);

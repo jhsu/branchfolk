@@ -84,7 +84,7 @@ priv fn current(req: http.Request) -> str needs { database.Native } fails { std.
 
 // The server validates Host before routing and accepts only HTTPS for the public origin.
 priv fn cookie_value(req: http.Request, key: str, seconds: u64) -> str {
-    let flags = if (req.header("Host") ?? "") == public_host() { "; Secure" } else { "" }
+    let flags = if secure_host(req.header("Host") ?? "") { "; Secure" } else { "" }
     "family_session=$key; HttpOnly; SameSite=Strict; Path=/; Max-Age=$seconds$flags"
 }
 

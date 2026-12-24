@@ -69,7 +69,7 @@ priv fn google_start(req: http.Request) -> http.Response needs { database.Native
     database.exec("DELETE FROM google_flows WHERE expires<=unixepoch()",[])?
     let login = if mode == "link" { session_key(req) } else { "" }
     database.exec("INSERT INTO google_flows VALUES(?,?,?,?,?,?,unixepoch()+600)",[digest(state),digest(verifier),mode,login,name,invitation])?
-    let flags = if (req.header("Host") ?? "") == public_host() { "; Secure" } else { "" }
+    let flags = if secure_host(req.header("Host") ?? "") { "; Secure" } else { "" }
     let config = GoogleConsent { client:std.sys.Env.var("GOOGLE_CLIENT_ID") ?? "", redirect:google_redirect(req), state:state, challenge:challenge }
     http.Response.json(200,config).with_header("Set-Cookie","family_google=$verifier; HttpOnly; SameSite=Strict; Path=/api/google/finish; Max-Age=600$flags")
 }
@@ -85,7 +85,7 @@ priv fn google_response(info: i32, value: str, redirect: str, verifier: str) -> 
     std.text.from_utf8_slice(out.view_of()[0..n.to_u64()]) ?? ""
 }
 
-priv fn google_finish(req: http.Request, root: str) -> http.Response needs { Google, database.Native, std.sys.Env, std.sys.Fs, std.sys.Random, std.sys.Clock } fails { std.sys.IoError } {
+priv fn google_finish(req: http.Request, root: str) -> http.Response needs { Bucket, Google, database.Native, std.sys.Env, std.sys.Fs, std.sys.Random, std.sys.Clock } fails { std.sys.IoError } {
     if !google_enabled() { return http.Response.status(404) }
     let .Ok(input) = try req.json<GoogleCallback>() else { return http.Response.status(400) }
     if !valid_id(input.state) || input.code.is_empty() || input.code.len()>4096 { return http.Response.status(400) }
@@ -104,7 +104,7 @@ priv fn google_finish(req: http.Request, root: str) -> http.Response needs { Goo
         let row = database.one("SELECT json_object('mode',mode,'login',login,'username',username,'invitation',invitation) FROM google_flows WHERE state=? AND proof=? AND expires>unixepoch()",[state.clone(),digest(verifier)])?
         if row.is_empty() { return http.Response.text(403,"Google sign-in expired. Try again.") }
         database.exec("DELETE FROM google_flows WHERE state=?",[state])?
-        database.commit()?
+        commit()?
         database.decode<GoogleFlow>(row)?
     }
     let .Ok(token) = try std.json.decode<GoogleToken>(google_response(0,input.code,google_redirect(req),verifier)) else {
@@ -144,6 +144,6 @@ priv fn google_finish(req: http.Request, root: str) -> http.Response needs { Goo
     }
     database.exec("DELETE FROM sessions WHERE hash=?",[session_key(req)])?
     let result = session(req,user)?
-    database.commit()?
+    commit()?
     result
 }

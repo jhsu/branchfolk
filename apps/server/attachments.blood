@@ -1,6 +1,11 @@
 namespace server
 
 priv extern service Bucket {
+    fn open() -> i32 = "family_d1_open"
+    fn active() -> i32 = "family_d1_active"
+    fn check() = "family_d1_check"
+    fn read(path: [u8], mut out: [u8]) -> i64 = "family_d1_read"
+    fn publish(data: [u8]) = "family_d1_commit"
     fn configured() -> i32 = "family_bucket_configured"
     fn request(op: i32, key: [u8], sha: [u8], bytes: [u8], mut out: [u8]) -> i64 = "family_object"
 }
@@ -28,11 +33,11 @@ priv fn cleanup(root: str) needs { Bucket, database.Native, std.sys.Fs } fails {
         let .Ok(_) = try bucket(2,key,"") else { continue }
         database.exec("DELETE FROM discarded WHERE object=?",[key.clone()])?
     }
-    database.commit()?
+    commit()?
 }
 
 priv fn use_bucket() -> bool needs { std.sys.Env } {
-    !(std.sys.Env.var("FAMILY_PUBLIC_ORIGIN") ?? "").is_empty() || std.sys.Env.var("R2_BUCKET").is_some() || std.sys.Env.var("R2_ACCOUNT_ID").is_some() ||
+    std.sys.Env.var("BRANCHFOLK_CONTAINER") == .Some("1") || !(std.sys.Env.var("FAMILY_PUBLIC_ORIGIN") ?? "").is_empty() || std.sys.Env.var("R2_BUCKET").is_some() || std.sys.Env.var("R2_ACCOUNT_ID").is_some() ||
         std.sys.Env.var("R2_ACCESS_KEY_ID").is_some() || std.sys.Env.var("R2_SECRET_ACCESS_KEY").is_some() || std.sys.Env.var("FAMILY_REQUIRE_R2") == .Some("1")
 }
 
@@ -43,7 +48,8 @@ priv fn archive_key(id: str) -> str { digest("archive:$id") }
 // Keep extracted bytes out of SQLite even during the initial insert. The
 // metadata and the object references commit in the same request transaction.
 priv fn create_import(owner: str, hash: str, title: str, example: bool, mut tree: shared.Tree, source: [u8]) -> str needs { Bucket, database.Native, std.sys.Env, std.sys.Clock, std.sys.Random } fails { std.sys.IoError } {
-    let external = tree.bundled && use_bucket()
+    // D1's row size limit also applies to plain GEDCOM originals.
+    let external = Bucket.active() == 1 || (tree.bundled && use_bucket())
     let contents: Vec<str> = []
     if external {
         for obj in mut tree.objects {
@@ -69,7 +75,7 @@ priv fn store_archive(id: str, mut tree: shared.Tree, source: [u8]) needs { Buck
     database.exec("INSERT INTO attachments VALUES(?,?,'')",[key.clone(),id.clone()])?
     let _ = bucket(1,key,source)?
     errdefer { let _ = bucket(2,key,"") ?? [] }
-    store_embedded(id,mut tree)?
+    if tree.bundled { store_embedded(id,mut tree)? }
 }
 
 // When moving an existing local server database into production, verify each

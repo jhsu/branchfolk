@@ -140,7 +140,7 @@ The server uses `FAMILY_DATA` (default `.family-data`). Desktop uses
 the databases contain personal information and original files in plaintext.
 Back up each directory with the corresponding app stopped.
 
-Each store uses SQLite transactions. Trees, people, family units, media objects
+Each local store uses SQLite transactions. Trees, people, family units, media objects
 and changes have stable UUIDv7 IDs. GEDCOM IDs stay alongside them. Relationships
 use indices into the ordered person records. Identical source files reopen the
 same import per owner. Each new import preserves the original bytes.
@@ -170,8 +170,8 @@ bookmarks resolve for the owner. Recreate sharing through the web interface.
 The production web origin is **https://branchfolk.com**. Set
 `FAMILY_PUBLIC_ORIGIN=https://branchfolk.com` on the Blood server behind
 a trusted HTTPS reverse proxy on the same host. Preserve the original
-`Host: branchfolk.com` and `Origin` headers. The upstream listener stays
-on loopback. Public sessions use Secure, HttpOnly, host-only cookies.
+`Host: branchfolk.com` and `Origin` headers. The standalone listener stays
+on loopback. Cloudflare exposes the internal container port to the Worker. Public sessions use Secure, HttpOnly, host-only cookies.
 Leave this variable unset for local development. POST requests require
 the exact configured origin. Desktop sync uses
 `GET /api/sync/trees`, `POST /api/sync/tree` and `POST /api/sync/publish`.
@@ -209,8 +209,7 @@ log, offline copies, backups and pre-migration rollback files remain.
   submit suggestions in the browser.
 
 Local passwords use salted PBKDF2-HMAC-SHA256 (600,000 iterations). Web sessions
-last seven days and use HttpOnly, SameSite=Strict cookies. This build is for
-local use over loopback HTTP. Blood's pre-release crypto is unaudited.
+last seven days and use HttpOnly, SameSite=Strict cookies. Blood's pre-release crypto is unaudited.
 
 ### Google sign-in (optional)
 
@@ -224,8 +223,7 @@ the exact redirect URI for each environment (prefer separate clients):
 Set `GOOGLE_CLIENT_ID` and `GOOGLE_CLIENT_SECRET` in the Blood server's
 environment and restart it. Keep the secret out of web assets and source
 control. The production proxy must forward the callback and API routes,
-preserve Host and avoid logging callback query strings. The current
-Cloudflare health probe does not route this traffic.
+preserve Host and avoid logging callback query strings.
 
 Create the first administrator with the setup code and a password. Existing
 users choose **Account settings → Link Google account** and confirm their
@@ -397,7 +395,9 @@ dist/branchfolk --preview-example --command
 
 ### Private Cloudflare R2 storage
 
-Create a private R2 bucket and a bucket-scoped Object Read & Write token.
+Cloudflare Containers use the private R2 binding through an outbound
+intercept without S3 keys. For standalone Blood servers, create a
+private R2 bucket and a bucket-scoped Object Read & Write token.
 Pass the following environment variables to the **Blood server process**.
 Use Cloudflare secrets for the credentials; never put them in the browser,
 source code, container image, or desktop app.
@@ -417,8 +417,8 @@ New attachments, embedded GEDZIP media and the complete immutable GEDZIP
 are private R2 objects under `attachments/`. Only projected media can be
 downloaded. The original archive (key: SHA-256 of `archive:<tree UUID>`)
 can contain unreferenced files and private records and is never served by
-the media route. Plain GEDCOM originals, references and policies remain in
-SQLite. Keep the same bucket and back up both stores together. Archiving
+the media route. Cloudflare also stores plain GEDCOM originals in R2.
+Standalone servers keep plain originals in SQLite. Keep the same bucket and back up both stores together. Archiving
 blocks reads. Permanent deletion queues removal after commit, with retries
 at startup and on admin tree actions.
 
@@ -434,47 +434,83 @@ dependencies in `infrastructure/cloudflare` and run
 `sh infrastructure/cloudflare/test-media.sh` from the workspace root.
 This uses disposable credentials and a temporary build, with no live bucket.
 
-### Cloudflare compatibility probe
+### Deploy the API and UI to Cloudflare
 
-`infrastructure/cloudflare/cloudflare.config.ts` configures the Worker and
-container with the Cloudflare CLI (`cf`). Docker must be running. Wrangler
-remains a pinned build dependency used internally by `cf`.
+Use Bun, Node 24+, Python 3, Docker with Linux AMD64 support, and a
+Cloudflare Workers Paid account with Containers, R2 and Secrets Store.
+Run these commands from the repository root. The package scripts prepare
+the UI allowlist before `cf` inspects the assets directory.
 
 ```sh
 cd infrastructure/cloudflare
 bun install --frozen-lockfile
-bun run check                   # generate Worker types and type-check
-bun run build
-bun run dry-run --mode staging  # branchfolk-staging
-bun run dry-run                 # branchfolk
-bun run dev                     # test GET /health at the printed URL
+bun run check
+bun run test:stack
+bun run deploy:staging --dry-run
+bun run deploy --dry-run
 ```
 
-After authenticating with Cloudflare, `bun run deploy:staging` publishes
-the staging probe and `bun run deploy` publishes the default Branchfolk
-probe. Each environment routes health checks to one named Durable Object
-that starts its own container. SQLite on the Durable Object does not persist
-the Blood server's filesystem. The probe has outbound internet disabled
-and receives no R2 secrets. Neither mode serves the full app.
+`bun run dev` serves `http://127.0.0.1:8787`. Its first-run code is
+`local-development-only-setup`. The stack test needs port 8787 free. It
+runs two separate local servers against disposable state to test recovery,
+sign-in, desktop sync and private media. The Docker smoke script separately
+tests a restricted `/health` mode.
 
-The production Worker resolves the Cloudflare Secrets Store entries
-`BRANCHFOLK_PRODUCTION_GOOGLE_CLIENT_ID` and
-`BRANCHFOLK_PRODUCTION_GOOGLE_CLIENT_SECRET` at container startup. The Blood
-process receives them as `GOOGLE_CLIENT_ID` and `GOOGLE_CLIENT_SECRET`.
-Restart the container after rotating credentials. A failed lookup returns
-503 without exposing the provider error. Use `bun run dev` for local work;
-development, staging and previews omit these bindings. The default config
-targets production. Smoke mode still blocks sign-in and callback routes.
-
-`infrastructure/cloudflare/` contains a Worker and a Linux AMD64 container
-for a disposable health check. From the workspace root:
+**Publish staging first.** Sign in with `bunx cf auth login` if needed.
+Confirm the account owns `branchfolk.com` and check for conflicting DNS
+records before publishing. These commands change live resources and may
+incur charges:
 
 ```sh
-sh infrastructure/cloudflare/smoke.sh
+bun run deploy:staging         # https://staging.branchfolk.com
+# Verify /health, create a staging admin and test an import.
+bun run deploy                 # https://branchfolk.com
 ```
 
-The script verifies the health response and rejects access to web assets and account data. On ARM64 Docker hosts it downloads a checksum-pinned Ubuntu QEMU package for local emulation. The default AMD64 build omits the emulator.
+The deploy script pins the account, checks production Google credentials,
+creates a private bucket on first deploy, rejects public buckets, and
+generates a random `SETUP_CODE` Worker secret per environment. Read the
+code privately from `.cloudflare/bootstrap/staging.json` or
+`.cloudflare/bootstrap/production.json` in this directory. Create the first
+administrator with the code, username and password, then remove the local
+file. Registration disables the code. Redeploys retain existing secrets.
+Dry runs skip remote provisioning.
 
-The image runs with `FAMILY_SMOKE=1` and only serves GET /health. Container
-storage is ephemeral. A production service still needs durable storage,
-HTTPS session handling and a deployment review.
+The `branchfolk` Worker uses `branchfolk-media`; `branchfolk-staging` uses
+`branchfolk-staging-media`. They have separate databases. Only production
+reads `BRANCHFOLK_PRODUCTION_GOOGLE_CLIENT_ID` and
+`BRANCHFOLK_PRODUCTION_GOOGLE_CLIENT_SECRET` from Secrets Store on container
+startup. Restart the container after rotation. The Worker enforces HTTPS,
+host and POST origin checks, rate limits sign-in, serves Workers Static
+Assets including the OAuth callback shell, and proxies `/api/*` and
+`/health` to Blood. Worker preview URLs are disabled.
+
+**Database layout.** The standalone local API uses `.family-data/family.sqlite3`
+and the native macOS app uses `.family-desktop/family.sqlite3`. Each works
+offline and has its own migrations. Neither connects to D1 directly.
+`bun run dev` exercises the Cloudflare deployment with local D1 and R2
+emulators. Deploying does not upload any existing local data.
+
+Production uses `branchfolk-db` and staging uses `branchfolk-staging-db`.
+The deployment command creates the matching D1 database on first deploy,
+applies the SQL migrations under `infrastructure/cloudflare/migrations` by
+database UUID, and binds that UUID as `DB`. If a Worker exists and its
+database is missing, deployment stops. The first migration assumes a fresh
+D1 database; it does not import a previously deployed Durable Object store.
+
+**Transactions and recovery.** D1 holds queryable relational rows for accounts,
+sessions, trees, people, changes, permissions, media references and audit
+history. The Durable Object manages one API container. On cold start the
+Blood server loads D1 rows over a private outbound intercept into a disposable
+SQLite transaction workspace. It checks the D1 revision before requests,
+journals changes in each local transaction, and publishes the changed rows
+in an atomic D1 batch with a revision check before returning success. A stale
+or failed commit discards the workspace. Reload before retrying a write
+whose response was lost.
+
+Use the API for changes. Direct SQL edits bypass the revision check; stop
+the container before maintenance and restart it afterwards. Test cold-start
+times and import sizes in staging: the workspace loads all rows, and D1
+limits individual rows to 2 MB. Original GEDCOM and GEDZIP files, extracted
+media and attachments live in the private R2 bucket. Keep independent R2
+backups; D1 Time Travel cannot restore deleted objects.

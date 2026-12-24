@@ -2,8 +2,10 @@ namespace server
 
 priv fn public_host() -> str { "branchfolk.com" }
 
+priv fn secure_host(host: str) -> bool { host == public_host() || host == "staging.branchfolk.com" }
+
 priv fn origin_for(host: str) -> str {
-    if host == public_host() { "https://$host" } else { "http://$host" }
+    if secure_host(host) { "https://$host" } else { "http://$host" }
 }
 
 priv fn assets() -> Vec<str> {
@@ -97,7 +99,7 @@ priv fn transaction(req: http.Request, root: str) -> http.Response needs { datab
     database.begin(root)?
     defer database.Native.close()
     let res = route(req,root)?
-    if res.status < 400 || (req.route_id() == 20 && res.status == 401) { database.commit()? }
+    if res.status < 400 || (req.route_id() == 20 && res.status == 401) { commit()? }
     res
 }
 
@@ -105,9 +107,10 @@ priv fn initialize(root: str) needs { Bucket, database.Native, std.sys.Random, s
     database.begin(root)?
     defer database.Native.close()
     schema()?
+    if Bucket.active() == 1 { load_d1()? }
     if use_bucket() && std.sys.Env.var("FAMILY_SMOKE") != .Some("1") { migrate_media()? }
     if first_run()? { let _ = setup_code(root)? }
-    database.commit()?
+    commit()?
 }
 
 priv layer Server(move host: str, move root: str): http.App needs { Google, std.sys.Fs, std.sys.Env, database.Native, Bucket, Password, std.sys.Clock, std.sys.Random } {
@@ -161,9 +164,11 @@ priv layer Server(move host: str, move root: str): http.App needs { Google, std.
             return http.Response.status(404)
         }
         if http.unmatched_response(req) is .Some(res) { return res }
+        if req.route_id() == 8 && std.sys.Env.var("BRANCHFOLK_CONTAINER") == .Some("1") { return http.Response.ok("Branchfolk ready") }
         if req.route_id() == 8 { return http.Response.status(404) }
         if (req.header("Host") ?? "") != host { return http.Response.status(403) }
         if req.method() == .Post && (req.header("Origin") ?? "") != origin_for(host) { return http.Response.status(403) }
+        Bucket.check()
         let result = try {
             if req.route_id() == 62 {
                 google_finish(req,root)?
@@ -189,23 +194,33 @@ pub fn main() -> u8 {
         if port == 0 || port > 65535 { return 1 }
         let smoke = std.sys.Env.var("FAMILY_SMOKE") == .Some("1")
         let configured = std.sys.Env.var("FAMILY_PUBLIC_ORIGIN") ?? ""
-        if !configured.is_empty() && configured != origin_for(public_host()) {
-            std.sys.Stdio.eprintln("Expected FAMILY_PUBLIC_ORIGIN=https://branchfolk.com")
+        let cloud = std.sys.Env.var("BRANCHFOLK_CONTAINER") == .Some("1")
+        let domain = if configured == "https://staging.branchfolk.com" { "staging.branchfolk.com" } else { public_host() }
+        if !configured.is_empty() && configured != origin_for(domain) {
+            std.sys.Stdio.eprintln("Invalid Branchfolk public origin.")
             return 1
         }
         if !smoke && use_bucket() && Bucket.configured() != 1 {
             std.sys.Stdio.eprintln("R2 storage requires R2_ACCOUNT_ID, R2_BUCKET, R2_ACCESS_KEY_ID and R2_SECRET_ACCESS_KEY.")
             return 1
         }
-        let host = if smoke { "smoke" } else if configured.is_empty() { "127.0.0.1:$port" } else { public_host() }
         let root = std.sys.Env.var("FAMILY_DATA") ?? ".family-data"
         if root.is_empty() { return 1 }
+        if cloud && (smoke || root != "/tmp/branchfolk" ||
+            (std.sys.Env.var("FAMILY_SETUP_CODE") ?? "").len() < 20 || (std.sys.Fs.exists("$root/family.sqlite3") ?? true) || Bucket.open() != 1) {
+            std.sys.Stdio.eprintln("Cloudflare storage or provisioning unavailable.")
+            return 1
+        }
+        let host = if smoke { "smoke" }
+            else if !configured.is_empty() { domain.clone() }
+            else if cloud { "127.0.0.1:8787" }
+            else { "127.0.0.1:$port" }
         std.sys.Process.ignore_sigpipe()
         let opts = http.ServeOptions { config: http.Config { max_body: 33554432 }, max_conns: 32 }
         try {
             initialize(root)?
             cleanup(root) ?? ()
-            let listener = http.listen_on(if smoke { http.ANY_ADDR } else { http.LOOPBACK }, port.to_u16())?
+            let listener = http.listen_on(if smoke || cloud { http.ANY_ADDR } else { http.LOOPBACK }, port.to_u16())?
             defer { std.sys.Net.close(move listener) ?? () }
             std.sys.Stdio.eprintln("Family Blood: ${origin_for(host)}")
             provide { Server(move host, move root) } {

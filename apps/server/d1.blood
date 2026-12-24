@@ -1,0 +1,51 @@
+namespace server
+
+// The Blood handlers need read-your-writes and rollback. Materialize the D1
+// rows once in a disposable transaction workspace, then journal mutations
+// inside those same SQLite transactions. No SQLite files are sent to D1.
+priv fn load_d1() needs { Bucket, database.Native } fails { std.sys.IoError } {
+    database.exec("CREATE TABLE d1_changes(payload TEXT NOT NULL)",[])?
+    let page = Vec.zeroed_u8(12582912)
+    let tables = database.rows("SELECT name FROM sqlite_master WHERE type='table' AND name NOT IN ('installation','pending','originals','d1_changes') AND name NOT LIKE 'sqlite_%' ORDER BY rowid",[])?
+    for table in tables {
+        let fields = database.rows("SELECT name FROM pragma_table_info(?) ORDER BY cid",[table.clone()])?
+        let primary = database.rows("SELECT name FROM pragma_table_info(?) WHERE pk>0 ORDER BY pk",[table.clone()])?
+        if primary.is_empty() { fail database.error() }
+        let projected: Vec<str> = []
+        let values: Vec<str> = []
+        let keys: Vec<str> = []
+        for i in 0..fields.len() {
+            projected.push("json_extract(value,'$[${i+1}]')")
+            values.push("NEW.${fields[i]}")
+        }
+        for col in primary { keys.push("OLD.$col") }
+        let select = std.text.join(projected,",")
+        let cursor = "0"
+        loop {
+            let n = Bucket.read("$table/$cursor",mut page)
+            if n <= 0 { fail database.error() }
+            let .Ok(data) = try std.text.from_utf8_slice(page.view_of()[0..n.to_u64()]) else { fail database.error() }
+            if data == "[]" { break }
+            database.exec("INSERT INTO $table SELECT $select FROM json_each(?)",[data.clone()])?
+            let next = database.one("SELECT json_extract(?,'$[#-1][0]')",[move data])?
+            if next == cursor { fail database.error() }
+            cursor = move next
+        }
+        let put = std.text.join(values,",")
+        let remove = std.text.join(keys,",")
+        for op in ["INSERT","UPDATE"] {
+            database.exec("CREATE TRIGGER d1_${table}_$op AFTER $op ON $table BEGIN INSERT INTO d1_changes VALUES(json_array('$table','put',$put)); END",[])?
+        }
+        database.exec("CREATE TRIGGER d1_${table}_delete AFTER DELETE ON $table BEGIN INSERT INTO d1_changes VALUES(json_array('$table','delete',$remove)); END",[])?
+    }
+    Bucket.check()
+}
+
+priv fn commit() needs { Bucket, database.Native } fails { std.sys.IoError } {
+    if Bucket.active() == 0 { database.commit()?; return }
+    let changes = database.one("SELECT json_group_array(json(payload)) FROM (SELECT payload FROM d1_changes ORDER BY rowid)",[])?
+    if changes == "[]" { database.commit()?; return }
+    database.exec("DELETE FROM d1_changes",[])?
+    database.commit()?
+    Bucket.publish(changes)
+}

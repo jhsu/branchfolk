@@ -19,7 +19,7 @@ case "$(docker info --format '{{.Architecture}}')" in
     ;;
 esac
 docker build "$@" .
-cid=$(docker run -d --platform linux/amd64 -p 127.0.0.1::3070 "$image")
+cid=$(docker run -d -e BRANCHFOLK_CONTAINER=0 -e FAMILY_SMOKE=1 -e FAMILY_DATA=/tmp/family-smoke --platform linux/amd64 -p 127.0.0.1::3070 "$image")
 origin="http://$(docker port "$cid" 3070/tcp)"
 health=$(curl -fsS --retry-all-errors --retry 4 --max-time 5 "$origin/health" 2>"$tmp/curl.log") || {
     cat "$tmp/curl.log"; docker logs "$cid"; exit 1

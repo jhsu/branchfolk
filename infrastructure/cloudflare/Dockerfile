@@ -27,8 +27,11 @@ FROM compiler-${MODE} AS compiled
 FROM ubuntu:24.04 AS runtime
 RUN apt-get update && apt-get install -y --no-install-recommends libsqlite3-0 libssl3t64 libcurl4t64 ca-certificates && rm -rf /var/lib/apt/lists/*
 COPY --from=compiled /family-server /family-server
+WORKDIR /app
+COPY apps/web/ apps/web/
+COPY branding/ branding/
 USER 10001
-ENV FAMILY_REQUIRE_R2=1 FAMILY_SMOKE=1 FAMILY_DATA=/tmp/family-smoke PORT=3070
+ENV FAMILY_REQUIRE_R2=1 BRANCHFOLK_CONTAINER=1 FAMILY_DATA=/tmp/branchfolk PORT=3070
 EXPOSE 3070
 FROM runtime AS runtime-emulated
 COPY --from=emulator /usr/bin/qemu-x86_64-static /q
