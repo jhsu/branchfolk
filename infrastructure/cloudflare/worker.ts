@@ -3,6 +3,9 @@ import { googleEnv } from "./google-env"
 
 import { d1Request } from "./d1"
 
+// Keep the old namespace intact without exposing its database to requests.
+export class BranchfolkStorage extends DurableObject {}
+
 // Registered only on the container's outbound network. No public request
 // path or caller-supplied origin is ever routed to this entrypoint.
 export class PrivateStorage extends WorkerEntrypoint<Env> {
@@ -114,7 +117,7 @@ export default {
       if (!(await env.AUTH_LIMIT.limit({key})).success) return new Response("Try again later.",{status:429})
     }
     try {
-      const response = await exports.BranchfolkApi.getByName("api").fetch(req)
+      const response = await exports.BranchfolkApi.getByName("api-d1").fetch(req)
       const result = new Response(response.body, response)
       result.headers.set("X-Content-Type-Options","nosniff")
       result.headers.set("Referrer-Policy","no-referrer")

@@ -44,6 +44,8 @@ export default defineConfig(({ mode = "production", isPreview }) => {
       },
       exports: {
         BranchfolkApi: exports.durableObject({ storage: "sqlite", container }),
+        // Preserve the pre-D1 production namespace for rollback.
+        ...(production ? { BranchfolkStorage: exports.durableObject({ storage: "sqlite" }) } : {}),
       },
     },
   }
