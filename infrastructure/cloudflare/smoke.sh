@@ -1,7 +1,7 @@
 #!/bin/sh
 set -eu
 cd "$(dirname "$0")/../.."
-image=family-blood-probe:smoke
+image=branchfolk:smoke
 cid=
 tmp=$(mktemp -d)
 cleanup() {

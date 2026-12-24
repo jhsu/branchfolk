@@ -116,6 +116,58 @@ function enter(user,setup=false) {
   }
   ready(setup).catch(e=>{ $("status").textContent=e.message; $("status").hidden=false })
 }
+let googleEnabled=false
+async function googleStart(mode,fields={}) {
+  const result=await api("google/start",{mode,...fields})
+  if(mode==="unlink") {
+    tabs.postMessage("changed")
+    location.reload()
+    return
+  }
+  sessionStorage.setItem("google-return",JSON.stringify({state:result.state,hash:location.hash,mode}))
+  const url=new URL("https://accounts.google.com/o/oauth2/v2/auth")
+  url.search=new URLSearchParams({
+    client_id:result.client,redirect_uri:result.redirect,response_type:"code",
+    scope:"openid email",prompt:"select_account",state:result.state,
+    code_challenge:result.challenge,code_challenge_method:"S256"
+  })
+  location.assign(url)
+}
+
+async function googleFinish() {
+  const params=new URLSearchParams(location.search)
+  history.replaceState(null,"","/")
+  const saved=JSON.parse(sessionStorage.getItem("google-return")||"null")
+  if(!saved || saved.state!==params.get("state")) throw Error("Google sign-in expired. Try again.")
+  sessionStorage.removeItem("google-return")
+  if(saved.hash?.startsWith("#")) history.replaceState(null,"","/"+saved.hash)
+  if(!params.get("code")) throw Error("Google sign-in was cancelled.")
+  const user=await api("google/finish",{state:saved.state,code:params.get("code")})
+  tabs.postMessage("changed")
+  enter(user)
+  if(saved.mode==="link") settings()
+}
+
+function googleSettings(content) {
+  content.append(el("h3","Google sign-in"))
+  if(!account.local) {
+    content.append(el("p","You sign in with Google."))
+    return
+  }
+  const action=account.google?"Disconnect Google":"Link Google account"
+  const manage=el("form")
+  const confirm=field(manage,"Confirm current password","password")
+  confirm.autocomplete="current-password"
+  if(account.google) manage.append(el("p","Disconnecting signs out other sessions, including desktop devices."))
+  submit(manage,action,()=>googleStart(account.google?"unlink":"link",{password:confirm.value}))
+  manage.hidden=true
+  content.append(row(el("p",account.google?"Google account linked":"Use Google to sign in next time."),button(action,()=>{
+    manage.hidden=!manage.hidden
+    if(!manage.hidden) confirm.focus()
+    else confirm.value=""
+  })),manage)
+}
+
 function login(mode) {
   const setup = mode === "setup"
   const create = mode !== "login"
@@ -135,6 +187,16 @@ function login(mode) {
     tabs.postMessage("changed")
     enter(userInfo,setup)
   })
+  if (googleEnabled && !setup) {
+    const google=button(create?"Join with Google":"Sign in with Google",()=>{
+      if(!create) return googleStart("login")
+      if(!user.reportValidity() || !code.reportValidity()) return
+      return googleStart("join",{username:user.value,code:code.value})
+    },"google-login")
+    const separator=el("div","or","login-separator")
+    if(create) content.append(separator,google,el("p","Joining with Google only requires your invited username and invitation code."))
+    else form.before(google,separator)
+  }
   if (!setup) content.append(button(create?"Back to sign in":"Use invitation",()=>login(create?"login":"join")))
   user.focus()
 }
@@ -142,10 +204,20 @@ export async function signIn(start) {
   ready = start
   dialog.oncancel = e => {if (!account) e.preventDefault()}
   try {
+    googleEnabled=await api("google").catch(()=>false)
+    let error=""
+    if(location.pathname==="/oauth/google/callback") {
+      try { await googleFinish(); return }
+      catch(e) { error=e.message }
+    }
     const res = await fetch("/api/me")
     if (res.ok) enter(await res.json())
     else if (res.status === 401) login(await res.text() === "setup" ? "setup" : "login")
     else throw Error("Server unavailable")
+    if(error) {
+      if(account) settings()
+      dialog.querySelector(".issue").textContent=error
+    }
   } catch (e) { page("Cannot connect").append(el("p",e.message),button("Retry",()=>location.reload())) }
 }
 // Fetch on open so a tree just created by another device is immediately visible.
@@ -349,12 +421,14 @@ function settings() {
   const current = field(form,"Current password · for password changes","password")
   const password = field(form,"New password · optional","password")
   current.required = password.required = false
+  if(!account.local) { current.parentElement.remove(); password.parentElement.remove() }
   password.autocomplete = "new-password"
   submit(form,"Save and sign out other sessions",async()=>{
     await api("settings",{display:display.value,current_password:current.value,new_password:password.value})
     tabs.postMessage("changed")
     location.reload()
   })
+  if(googleEnabled) googleSettings(content)
   const join = el("form")
   const code = field(join,"Invitation code")
   submit(join,"Accept invitation",async()=>{

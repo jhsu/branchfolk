@@ -7,6 +7,7 @@ priv extern service Password {
 
 priv fn schema() needs { database.Native } fails { std.sys.IoError } {
     database.migrate("server")?
+    database.exec("CREATE TABLE IF NOT EXISTS google_flows(state TEXT PRIMARY KEY, proof TEXT NOT NULL, mode TEXT NOT NULL, login TEXT, username TEXT, invitation TEXT, expires INTEGER NOT NULL)",[])?
     database.exec("CREATE TABLE IF NOT EXISTS attachments(object TEXT PRIMARY KEY, tree TEXT REFERENCES trees(id), content TEXT NOT NULL)",[])?
     database.exec("CREATE TABLE IF NOT EXISTS discarded(object TEXT PRIMARY KEY)",[])?
     database.exec("CREATE TABLE IF NOT EXISTS users(id TEXT PRIMARY KEY, username TEXT NOT NULL UNIQUE, display TEXT NOT NULL, admin INTEGER NOT NULL DEFAULT 0, created INTEGER DEFAULT(unixepoch()))", [])?
@@ -44,6 +45,8 @@ priv struct User {
     username: str
     display: str
     admin: bool
+    google: bool = false
+    local: bool = true
     linked: bool = false
 }
 
@@ -52,6 +55,8 @@ priv fn identity(id: str) -> User needs { database.Native } fails { std.sys.IoEr
 }
 
 priv fn account_status(move user: User) -> User needs { database.Native } fails { std.sys.IoError } {
+    user.google = database.one("SELECT 1 FROM identities WHERE user=? AND provider='google'",[user.id.clone()])? == "1"
+    user.local = database.one("SELECT 1 FROM identities WHERE user=? AND provider='local'",[user.id.clone()])? == "1"
     user.linked = database.one("SELECT 1 FROM sessions WHERE user=? AND kind='sync' AND expires>unixepoch() LIMIT 1",[user.id.clone()])? == "1"
     user
 }

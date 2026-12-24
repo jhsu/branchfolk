@@ -212,6 +212,34 @@ Local passwords use salted PBKDF2-HMAC-SHA256 (600,000 iterations). Web sessions
 last seven days and use HttpOnly, SameSite=Strict cookies. This build is for
 local use over loopback HTTP. Blood's pre-release crypto is unaudited.
 
+### Google sign-in (optional)
+
+Create an OAuth client of type **Web application** in Google Cloud. Configure
+the consent screen and add test users while the app is in testing. Register
+the exact redirect URI for each environment (prefer separate clients):
+
+- Local: `http://127.0.0.1:3070/oauth/google/callback`
+- Production: `https://branchfolk.com/oauth/google/callback`
+
+Set `GOOGLE_CLIENT_ID` and `GOOGLE_CLIENT_SECRET` in the Blood server's
+environment and restart it. Keep the secret out of web assets and source
+control. The production proxy must forward the callback and API routes,
+preserve Host and avoid logging callback query strings. The current
+Cloudflare health probe does not route this traffic.
+
+Create the first administrator with the setup code and a password. Existing
+users choose **Account settings → Link Google account** and confirm their
+password. Invited users can choose **Use invitation → Join with Google**
+with their invited username and single-use code. These accounts depend on
+Google access and cannot disconnect Google. Keep credentials configured
+while any Google-only accounts exist.
+
+The server uses authorization code flow with PKCE and a ten-minute,
+single-use browser challenge. It checks verified email status and identifies
+users by Google's stable subject ID. Matching email addresses never link
+accounts automatically. Google tokens are discarded after verification.
+Run `sh apps/server/test-google.sh` for an isolated mock-provider test.
+
 ### Offline desktop
 
 Run `dist/branchfolk --list` to list local tree IDs and `dist/branchfolk --tree ID`
@@ -407,6 +435,36 @@ dependencies in `infrastructure/cloudflare` and run
 This uses disposable credentials and a temporary build, with no live bucket.
 
 ### Cloudflare compatibility probe
+
+`infrastructure/cloudflare/cloudflare.config.ts` configures the Worker and
+container with the Cloudflare CLI (`cf`). Docker must be running. Wrangler
+remains a pinned build dependency used internally by `cf`.
+
+```sh
+cd infrastructure/cloudflare
+bun install --frozen-lockfile
+bun run check                   # generate Worker types and type-check
+bun run build
+bun run dry-run --mode staging  # branchfolk-staging
+bun run dry-run                 # branchfolk
+bun run dev                     # test GET /health at the printed URL
+```
+
+After authenticating with Cloudflare, `bun run deploy:staging` publishes
+the staging probe and `bun run deploy` publishes the default Branchfolk
+probe. Each environment routes health checks to one named Durable Object
+that starts its own container. SQLite on the Durable Object does not persist
+the Blood server's filesystem. The probe has outbound internet disabled
+and receives no R2 secrets. Neither mode serves the full app.
+
+The production Worker resolves the Cloudflare Secrets Store entries
+`BRANCHFOLK_PRODUCTION_GOOGLE_CLIENT_ID` and
+`BRANCHFOLK_PRODUCTION_GOOGLE_CLIENT_SECRET` at container startup. The Blood
+process receives them as `GOOGLE_CLIENT_ID` and `GOOGLE_CLIENT_SECRET`.
+Restart the container after rotating credentials. A failed lookup returns
+503 without exposing the provider error. Use `bun run dev` for local work;
+development, staging and previews omit these bindings. The default config
+targets production. Smoke mode still blocks sign-in and callback routes.
 
 `infrastructure/cloudflare/` contains a Worker and a Linux AMD64 container
 for a disposable health check. From the workspace root:

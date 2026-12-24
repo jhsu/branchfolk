@@ -85,3 +85,8 @@ body.no-tree #status{top:40%;left:50%;transform:translateX(-50%);width:min(90%,4
 .tree-picker-actions{border-top:1px solid var(--line);padding-top:16px;display:flex;gap:8px;flex-wrap:wrap}
 #saved{white-space:nowrap;gap:6px;font-weight:600}
 @media(max-width:720px){#saved svg{display:none}}
+
+#accountDialog .google-login{display:flex;align-items:center;justify-content:center;background:white;border-color:#a8b5ac;color:#202124;font:500 14px system-ui;min-height:42px}
+#accountDialog .google-login:hover{background:#f5f8fc}
+.login-separator{display:flex;gap:12px;align-items:center;font-size:13px;color:var(--muted)}
+.login-separator:before,.login-separator:after{content:"";flex:1;border-top:1px solid var(--line)}

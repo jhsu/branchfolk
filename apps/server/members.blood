@@ -12,10 +12,14 @@ priv fn audit(actor: str, action: str, tree: str, subject: str) needs { database
 }
 
 priv fn accept(user: str, username: str, code: str) needs { database.Native } fails { std.sys.IoError } {
-    let tree = database.one("SELECT tree FROM invitations WHERE tree NOT IN (SELECT tree FROM archived_trees) AND hash=? AND username=? AND expires>unixepoch()", [digest(code),username.clone()])?
+    accept_hash(user,username,digest(code))?
+}
+
+priv fn accept_hash(user: str, username: str, hash: str) needs { database.Native } fails { std.sys.IoError } {
+    let tree = database.one("SELECT tree FROM invitations WHERE tree NOT IN (SELECT tree FROM archived_trees) AND hash=? AND username=? AND expires>unixepoch()", [hash.clone(),username.clone()])?
     if tree.is_empty() { fail database.error() }
-    database.exec("INSERT INTO memberships(tree,user,policy) SELECT tree,?,policy FROM invitations WHERE hash=?", [user.clone(),digest(code)])?
-    database.exec("DELETE FROM invitations WHERE hash=?", [digest(code)])?
+    database.exec("INSERT INTO memberships(tree,user,policy) SELECT tree,?,policy FROM invitations WHERE hash=?", [user.clone(),hash.clone()])?
+    database.exec("DELETE FROM invitations WHERE hash=?", [hash.clone()])?
     audit(user,"joined",tree,user)?
 }
 

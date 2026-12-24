@@ -1,0 +1,149 @@
+namespace server
+
+priv extern service Google {
+    fn request(info: i32, value: [u8], redirect: [u8], verifier: [u8], mut out: [u8]) -> i32 = "family_google_request"
+}
+
+priv fn google_enabled() -> bool needs { std.sys.Env } {
+    !(std.sys.Env.var("GOOGLE_CLIENT_ID") ?? "").is_empty() && !(std.sys.Env.var("GOOGLE_CLIENT_SECRET") ?? "").is_empty()
+}
+
+priv fn google_redirect(req: http.Request) -> str {
+    let origin = origin_for(req.header("Host") ?? "")
+    "$origin/oauth/google/callback"
+}
+
+@derive(std.Json)
+priv struct GoogleStart {
+    mode: str
+    password: str = ""
+    username: str = ""
+    code: str = ""
+}
+
+@derive(std.Json)
+priv struct GoogleConsent { client: str, redirect: str, state: str, challenge: str }
+
+@derive(std.Json)
+priv struct GoogleCallback { state: str, code: str }
+
+@derive(std.Json)
+priv struct GoogleFlow { mode: str, login: str, username: str, invitation: str }
+
+@derive(std.Json)
+priv struct GoogleToken { access_token: str }
+
+@derive(std.Json)
+priv struct GoogleProfile { sub: str, email_verified: bool }
+
+// Linking and unlinking require both the active web session and a fresh password.
+priv fn google_start(req: http.Request) -> http.Response needs { database.Native, Password, std.sys.Env, std.sys.Random } fails { std.sys.IoError } {
+    if req.route_id() == 60 { return http.Response.json(200,google_enabled()) }
+    if !google_enabled() { return http.Response.status(404) }
+    let .Ok(input) = try req.json<GoogleStart>() else { return http.Response.status(400) }
+    let user = current(req)?
+    let mode = input.mode.clone()
+    let name = std.text.lower(input.username.trim())
+    let invitation = digest(input.code.trim())
+    if mode == "link" || mode == "unlink" {
+        if user.is_empty() { return http.Response.status(401) }
+        let hash = database.one("SELECT verifier FROM identities WHERE user=? AND provider='local'",[user.clone()])?
+        if hash.is_empty() || Password.verify(input.password,hash) != 1 { return http.Response.text(403,"Confirm your current password.") }
+        if mode == "unlink" {
+            database.exec("DELETE FROM identities WHERE user=? AND provider='google'",[user.clone()])?
+            revoke_all(user)?
+            return session(req,user)?
+        }
+    } else if mode == "login" || mode == "join" {
+        if !user.is_empty() { return http.Response.text(409,"Sign out before changing accounts.") }
+        if mode == "join" {
+            if !valid_user(name) || !invited(name,invitation)? { return http.Response.text(403,"Invitation invalid or expired for this username.") }
+            if !database.one("SELECT id FROM users WHERE username=?",[name.clone()])?.is_empty() {
+                return http.Response.text(409,"Sign in to your existing account to accept the invitation.")
+            }
+        }
+    } else { return http.Response.status(400) }
+    let state = secret()?
+    let verifier = secret()?
+    let challenge = std.enc.base64_str(std.crypto.sha256(verifier),.Standard).replace("+","-").replace("/","_").replace("=","")
+    database.exec("DELETE FROM google_flows WHERE expires<=unixepoch()",[])?
+    let login = if mode == "link" { session_key(req) } else { "" }
+    database.exec("INSERT INTO google_flows VALUES(?,?,?,?,?,?,unixepoch()+600)",[digest(state),digest(verifier),mode,login,name,invitation])?
+    let flags = if (req.header("Host") ?? "") == public_host() { "; Secure" } else { "" }
+    let config = GoogleConsent { client:std.sys.Env.var("GOOGLE_CLIENT_ID") ?? "", redirect:google_redirect(req), state:state, challenge:challenge }
+    http.Response.json(200,config).with_header("Set-Cookie","family_google=$verifier; HttpOnly; SameSite=Strict; Path=/api/google/finish; Max-Age=600$flags")
+}
+
+priv fn invited(name: str, hash: str) -> bool needs { database.Native } fails { std.sys.IoError } {
+    database.one("SELECT 1 FROM invitations WHERE username=? AND hash=? AND expires>unixepoch() AND tree NOT IN (SELECT tree FROM archived_trees)",[name.clone(),hash.clone()])? == "1"
+}
+
+priv fn google_response(info: i32, value: str, redirect: str, verifier: str) -> str needs { Google } {
+    let out = Vec.zeroed_u8(32768)
+    let n = Google.request(info,value,redirect,verifier,mut out)
+    if n <= 0 { return "" }
+    std.text.from_utf8_slice(out.view_of()[0..n.to_u64()]) ?? ""
+}
+
+priv fn google_finish(req: http.Request, root: str) -> http.Response needs { Google, database.Native, std.sys.Env, std.sys.Fs, std.sys.Random, std.sys.Clock } fails { std.sys.IoError } {
+    if !google_enabled() { return http.Response.status(404) }
+    let .Ok(input) = try req.json<GoogleCallback>() else { return http.Response.status(400) }
+    if !valid_id(input.state) || input.code.is_empty() || input.code.len()>4096 { return http.Response.status(400) }
+    let verifier = ""
+    let cookies = req.header("Cookie") ?? ""
+    for part in cookies.split(";") {
+        let pair = part.trim()
+        if pair.starts_with("family_google=") { verifier = pair[14..pair.len()].clone() }
+    }
+    if !valid_id(verifier) { return http.Response.text(403,"Google sign-in expired. Try again.") }
+    // Consume the browser-bound request exactly once, before either network call.
+    let flow = {
+        database.begin(root)?
+        defer database.Native.close()
+        let state = digest(input.state)
+        let row = database.one("SELECT json_object('mode',mode,'login',login,'username',username,'invitation',invitation) FROM google_flows WHERE state=? AND proof=? AND expires>unixepoch()",[state.clone(),digest(verifier)])?
+        if row.is_empty() { return http.Response.text(403,"Google sign-in expired. Try again.") }
+        database.exec("DELETE FROM google_flows WHERE state=?",[state])?
+        database.commit()?
+        database.decode<GoogleFlow>(row)?
+    }
+    let .Ok(token) = try std.json.decode<GoogleToken>(google_response(0,input.code,google_redirect(req),verifier)) else {
+        return http.Response.text(502,"Google could not complete sign-in. Try again.")
+    }
+    // Only trust UserInfo fetched directly with the server-exchanged token.
+    let .Ok(profile) = try std.json.decode<GoogleProfile>(google_response(1,token.access_token,"","")) else {
+        return http.Response.text(502,"Could not verify the Google account.")
+    }
+    if !profile.email_verified || profile.sub.is_empty() || profile.sub.len()>255 { return http.Response.text(403,"Choose a verified Google account.") }
+    database.begin(root)?
+    defer database.Native.close()
+    let user = database.one("SELECT user FROM identities WHERE provider='google' AND subject=?",[profile.sub.clone()])?
+    let active = current(req)?
+    if flow.mode == "link" {
+        if active.is_empty() || flow.login != session_key(req) { return http.Response.text(403,"Sign in again before linking.") }
+    } else if !active.is_empty() { return http.Response.text(409,"Your session changed. Try again.") }
+    if flow.mode == "login" {
+        if user.is_empty() || !database.one("SELECT user FROM disabled WHERE user=?",[user.clone()])?.is_empty() {
+            return http.Response.text(403,"Google sign-in unavailable. Sign in with your password to link Google, or use an invitation.")
+        }
+    } else {
+        if !user.is_empty() { return http.Response.text(409,"That Google account is already linked.") }
+        if flow.mode == "link" {
+            user = active.clone()
+            if !database.one("SELECT subject FROM identities WHERE user=? AND provider='google'",[user.clone()])?.is_empty() {
+                return http.Response.text(409,"Disconnect the existing Google account first.")
+            }
+        } else {
+            if !invited(flow.username,flow.invitation)? { return http.Response.text(403,"Invitation expired or revoked.") }
+            if !database.one("SELECT id FROM users WHERE username=?",[flow.username.clone()])?.is_empty() { return http.Response.status(409) }
+            user = database.uuid()?
+            database.exec("INSERT INTO users(id,username,display) VALUES(?,?,?)",[user.clone(),flow.username.clone(),flow.username.clone()])?
+            accept_hash(user,flow.username,flow.invitation)?
+        }
+        database.exec("INSERT INTO identities VALUES(?,'google',?,'')",[user.clone(),profile.sub.clone()])?
+    }
+    database.exec("DELETE FROM sessions WHERE hash=?",[session_key(req)])?
+    let result = session(req,user)?
+    database.commit()?
+    result
+}

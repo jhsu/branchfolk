@@ -4,6 +4,7 @@ dist/
 .family-desktop/
 node_modules/
 .wrangler/
+.cloudflare/
 .DS_Store
 /desktop
 .env
