@@ -1,0 +1,48 @@
+namespace shared
+
+@derive(std.Json)
+pub struct Remote {
+    pub id: str
+    pub title: str
+    pub role: str
+    pub count: u64
+    pub digest: str = ""
+}
+
+@derive(std.Json)
+pub struct Catalog {
+    pub account: str
+    pub trees: Vec<Remote> = []
+    // Only the owner can match archived originals. Never list their contents.
+    pub archived_digests: Vec<str> = []
+}
+
+@derive(std.Json)
+pub struct Patch {
+    pub id: str
+    pub base: Details
+    pub details: Details
+}
+
+@derive(std.Json)
+pub struct Pull {
+    pub account: str
+    pub id: str
+    pub media: bool = false
+    pub separate: bool = false
+    pub uploads: Vec<Upload> = []
+    pub edits: Vec<Patch> = []
+    pub object: str = ""
+    pub file: u64 = 0
+}
+
+@derive(std.Json)
+pub struct Replica {
+    pub tree: Tree
+    pub id: str
+    pub revision: u64
+    pub role: str
+}
+
+@derive(std.Json)
+pub struct Published { pub id: str }

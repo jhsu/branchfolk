@@ -1,0 +1,131 @@
+namespace desktop
+
+test "one timer, no timer while signed out, skip editing and manual transfers" {
+    provide { std.sys.Host, database.Native, Device } {
+        let s = initial(sample())
+        let cmds = ui.Cmds.new<Msg>()
+        schedule_sync(mut s,mut cmds)
+        assert cmds.is_empty()
+        s.connection.user = "owner"
+        schedule_sync(mut s,mut cmds)
+        schedule_sync(mut s,mut cmds)
+        let .Some(effect) = cmds.pop() else { assert false; return }
+        assert effect is .After { delay_ns: 30000000000, msg: .AutoSync }
+        assert cmds.is_empty()
+        s.editing = true
+        auto_tick(mut s,mut cmds)?
+        assert !s.auto_sync.scheduled
+        s.editing = false
+        s.picker.busy = true
+        auto_tick(mut s,mut cmds)?
+        assert s.picker.busy && cmds.is_empty()
+        s.picker.busy = false
+        s.picker.open = true
+        auto_tick(mut s,mut cmds)?
+        assert s.picker.open && cmds.is_empty()
+    }
+}
+
+test "automatic sync uses saved links only, retains view and protects concurrent edits" {
+    provide { std.sys.Host, database.Native } {
+        let temp = std.r#test.TempDir.with_prefix("family-auto")?
+        defer temp.close_quiet()
+        let path = std.path.join(temp.path(),"test.ged")
+        std.sys.write_text(path,"0 HEAD\n1 GEDC\n2 VERS 7.0\n0 @i@ INDI\n1 NAME Ava\n0 TRLR")?
+        let s = open_local(temp.path(),"",path,"")?
+        s.connection.user = "owner"
+        let remote = shared.Remote { id: "remote", title: "Ava", count: 1, role: "owner", digest: s.local.digest.clone() }
+        let replica = shared.Replica { id: "remote", role: "owner", revision: 0,tree: s.tree.clone() }
+        replica.tree.bundled = true
+        replica.tree.people[0].uid = "server"
+        let row = Choice { remote: remote, link: true, local: s.local.id.clone() }
+        database.begin(temp.path())?
+        {
+            defer database.Native.close()
+            let _ = prepare_pull(mut row,"owner")?
+            apply_pull(mut row,replica,profile_key(s))?
+        }
+        s = open_copy(s,row.key)?
+        s.connection.user = "owner"
+        s.graph.nodes[0].x = 777.0
+        s.draft = shared.details(s.tree.people[0])
+        s.draft.name = "Local"
+        assert save_local(mut s)?.is_empty()
+        database.begin(temp.path())?
+        {
+            defer database.Native.close()
+            assert pending_copy(s,false)?.is_none()
+            s.connection.user = "other"
+            assert pending_copy(s,true)?.is_none()
+            s.connection.user = "owner"
+            let .Some(found) = pending_copy(s,true)? else { assert false; return }
+            row = move found
+            let input = prepare_pull(mut row,"owner")?
+            assert input.edits.len() == 1 && input.edits[0].details.name == "Local"
+            s.auto_sync.active = .Some(row.clone())
+            auto_error(mut s,-1)
+            assert !s.picker.open && pending_copy(s,true)?.is_some()
+            s.auto_sync.active = .Some(row.clone())
+            auto_error(mut s,-409)
+            assert !s.picker.open && pending_copy(s,true)?.is_none()
+            s.auto_sync.paused.clear()
+        }
+        replica.tree.people[0].name = "Local"
+        auto_apply(mut s,mut row,replica)?
+        assert s.local.pending == 0 && s.graph.nodes[0].x == 777.0
+        database.begin(temp.path())?
+        {
+            defer database.Native.close()
+            assert pending_copy(s,true)?.is_none()
+        }
+        s.draft.name = "Sent"
+        assert save_local(mut s)?.is_empty()
+        database.begin(temp.path())?
+        {
+            defer database.Native.close()
+            let _ = prepare_pull(mut row,"owner")?
+        }
+        s.draft.name = "Newer"
+        assert save_local(mut s)?.is_empty()
+        replica.tree.people[0].name = "Sent"
+        assert (try auto_apply(mut s,mut row,replica)).is_err()
+        assert s.local.pending == 2 && s.tree.people[0].name == "Newer"
+    }
+}
+
+test "a downloaded draft syncs after switching trees without opening the other tree" {
+    provide { std.sys.Host, database.Native } {
+        let temp = std.r#test.TempDir.with_prefix("family-draft")?
+        defer temp.close_quiet()
+        let path = std.path.join(temp.path(),"original.ged")
+        std.sys.write_text(path,"0 HEAD\n1 GEDC\n2 VERS 7.0\n0 @i@ INDI\n1 NAME Local\n0 TRLR")?
+        let s = open_local(temp.path(),"",path,"")?
+        s.connection.user = "editor"
+        let remote = shared.Remote { id: "shared", role: "editor", title: "Family", count: 1 }
+        let replica = shared.Replica { id: "shared", role: "editor", revision: 0, tree: s.tree.clone() }
+        replica.tree.bundled = true
+        let row = Choice { remote: remote }
+        database.begin(temp.path())?
+        {
+            defer database.Native.close()
+            apply_pull(mut row,replica,profile_key(s))?
+        }
+        let other = open_copy(s,row.key)?
+        other.draft = shared.details(other.tree.people[0])
+        other.draft.name = "Remote edit"
+        assert save_local(mut other)?.is_empty()
+        database.begin(temp.path())?
+        {
+            defer database.Native.close()
+            let .Some(pending) = pending_copy(s,true)? else { assert false; return }
+            row = move pending
+            let pull = prepare_pull(mut row,"editor")?
+            assert pull.edits.len() == 1 && pull.edits[0].details.name == "Remote edit"
+        }
+        replica.tree.people[0].name = "Remote edit"
+        auto_apply(mut s,mut row,replica)?
+        assert s.tree.people[0].name == "Local" && s.local.copy.is_empty()
+        let synced = open_copy(s,row.key)?
+        assert synced.local.pending == 0 && synced.tree.people[0].name == "Remote edit"
+    }
+}

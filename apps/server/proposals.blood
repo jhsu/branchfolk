@@ -1,0 +1,33 @@
+namespace server
+
+@derive(std.Json)
+priv struct Decision { id: str, approve: bool }
+
+@derive(std.Json)
+priv struct Proposal {
+    person: str
+    base: u64
+    details: shared.Details
+    author: str
+}
+
+priv fn review(req: http.Request, tree: str, actor: User, policy: shared.Policy) -> http.Response needs { database.Native, std.sys.Clock, std.sys.Random } fails { std.sys.IoError } {
+    if !shared.full_access(policy) { return http.Response.status(403) }
+    if req.method() == .Get {
+        return json_list(database.rows("SELECT json_object('id',p.id,'person',p.person,'author',u.username,'details',json(p.details)) FROM proposals p JOIN users u ON p.author=u.id WHERE tree=?", [tree.clone()])?)
+    }
+    let .Ok(input) = try req.json<Decision>() else { return http.Response.status(400) }
+    let row = database.one("SELECT json_object('author',author,'person',person,'base',base,'details',json(details)) FROM proposals WHERE tree=? AND id=?", [tree.clone(),input.id.clone()])?
+    if row.is_empty() { return http.Response.status(404) }
+    let p = database.decode<Proposal>(row)?
+    if input.approve {
+        let version = database.one("SELECT version FROM people WHERE tree=? AND uid=?", [tree.clone(),p.person.clone()])?
+        if version != "${p.base}" { return http.Response.text(409,"Profile has changed. Decline and request a new suggestion.") }
+        let edit = Edit { revision: database.info(tree)?.revision, id: p.person.clone(), name: p.details.name.clone(), details: .Some(p.details.clone()) }
+        let res = edit_person(tree,actor,policy,edit)?
+        if res.status != 200 { return res }
+    }
+    database.exec("DELETE FROM proposals WHERE tree=? AND id=?", [tree.clone(),input.id.clone()])?
+    database.exec("INSERT INTO audit(actor,action,tree,subject) VALUES(?,?,?,?)",[actor.id.clone(),if input.approve { "approved" } else { "declined" },tree.clone(),p.author.clone()])?
+    http.Response.no_content()
+}

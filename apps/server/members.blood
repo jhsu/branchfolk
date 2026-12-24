@@ -1,0 +1,94 @@
+namespace server
+
+priv fn policy_for(tree: str, user: str) -> Option<shared.Policy> needs { database.Native } fails { std.sys.IoError } {
+    let text = database.one("SELECT policy FROM memberships WHERE tree=? AND user=? AND tree NOT IN (SELECT tree FROM archived_trees)", [tree.clone(), user.clone()])?
+    if text.is_empty() { return .None }
+    .Some(database.decode<shared.Policy>(text)?)
+}
+
+priv fn audit(actor: str, action: str, tree: str, subject: str) needs { database.Native } fails { std.sys.IoError } {
+    database.exec("INSERT INTO audit(actor,action,tree,subject) VALUES(?,?,?,?)", [actor.clone(),action.clone(),tree.clone(),subject.clone()])?
+    database.exec("UPDATE trees SET policy_version=policy_version+1 WHERE id=?", [tree.clone()])?
+}
+
+priv fn accept(user: str, username: str, code: str) needs { database.Native } fails { std.sys.IoError } {
+    let tree = database.one("SELECT tree FROM invitations WHERE tree NOT IN (SELECT tree FROM archived_trees) AND hash=? AND username=? AND expires>unixepoch()", [digest(code),username.clone()])?
+    if tree.is_empty() { fail database.error() }
+    database.exec("INSERT INTO memberships(tree,user,policy) SELECT tree,?,policy FROM invitations WHERE hash=?", [user.clone(),digest(code)])?
+    database.exec("DELETE FROM invitations WHERE hash=?", [digest(code)])?
+    audit(user,"joined",tree,user)?
+}
+
+@derive(std.Json)
+priv struct Invitation { code: str }
+@derive(std.Json)
+priv struct Membership { username: str, policy: shared.Policy, invite_only: bool = false }
+@derive(std.Json)
+priv struct Target { username: str }
+
+priv fn valid_scope(tree: str, scope: shared.Scope) -> bool needs { database.Native } fails { std.sys.IoError } {
+    if !scope.families.is_empty() {
+        let meta = database.decode<shared.Tree>(database.one("SELECT metadata FROM trees WHERE id=?", [tree.clone()])?)?
+        for id in scope.families {
+            let found = for family in meta.families { if family.uid == id { break true } } else { false }
+            if !found { return false }
+        }
+    }
+    for ids in [scope.people.clone(),scope.ancestors.clone(),scope.descendants.clone()] {
+        for id in ids {
+            if id.is_empty() || database.one("SELECT uid FROM people WHERE tree=? AND uid=?", [tree.clone(),id.clone()])?.is_empty() { return false }
+        }
+    }
+    true
+}
+
+priv fn members(req: http.Request, tree: str, actor: User, access: shared.Policy) -> http.Response needs { database.Native, std.sys.Random } fails { std.sys.IoError } {
+    if !shared.full_access(access) { return http.Response.status(403) }
+    if req.route_id() == 30 {
+        let result = database.rows("SELECT json_object('username',u.username,'display',u.display,'policy',json(m.policy),'pending',0) FROM memberships m JOIN users u ON u.id=m.user WHERE m.tree=? UNION ALL SELECT json_object('username',username,'display',username,'policy',json(policy),'pending',1) FROM invitations WHERE tree=? AND expires>unixepoch()", [tree.clone(),tree.clone()])?
+        return json_list(result)
+    }
+    let .Ok(target) = try req.json<Target>() else { return http.Response.status(400) }
+    let name = std.text.lower(target.username.trim())
+    if !valid_user(name) || name == actor.username { return http.Response.text(400,"Choose a different valid username.") }
+    let user = database.one("SELECT id FROM users WHERE username=?", [name.clone()])?
+    let current_role = database.one("SELECT json_extract(policy,'$.role') FROM memberships WHERE user=? AND tree=?", [user.clone(),tree.clone()])?
+    let pending_role = database.one("SELECT json_extract(policy,'$.role') FROM invitations WHERE username=? AND tree=?", [name.clone(),tree.clone()])?
+    if current_role == "owner" || (access.role != "owner" && (current_role == "admin" || pending_role == "admin")) { return http.Response.status(403) }
+    if req.route_id() == 32 {
+        database.exec("DELETE FROM memberships WHERE tree=? AND user=?", [tree.clone(),user.clone()])?
+        database.exec("DELETE FROM invitations WHERE tree=? AND username=?", [tree.clone(),name.clone()])?
+        database.exec("DELETE FROM invitations WHERE tree=? AND issuer=?", [tree.clone(),user.clone()])?
+        database.exec("DELETE FROM proposals WHERE tree=? AND author=?", [tree.clone(),user.clone()])?
+        audit(actor.id,"removed",tree,name)?
+        return http.Response.no_content()
+    }
+    let .Ok(body) = try req.json<Membership>() else { return http.Response.text(400,"Invalid access settings.") }
+    let p = body.policy
+    if p.role != "editor" && p.role != "viewer" && p.role != "contributor" && !(p.role == "admin" && access.role == "owner") {
+        return http.Response.status(403)
+    }
+    if !valid_scope(tree,p.read)? || !valid_scope(tree,p.edit)? { return http.Response.text(400,"Unknown person in scope.") }
+    if p.role != "admin" && !p.read.everyone && p.read.people.is_empty() && p.read.families.is_empty() && p.read.descendants.is_empty() && p.read.ancestors.is_empty() {
+        return http.Response.text(400,"Select at least one readable person.")
+    }
+    if !current_role.is_empty() {
+        if body.invite_only { return http.Response.text(409,"Already a member. Use Edit to change access.") }
+        database.exec("DELETE FROM proposals WHERE tree=? AND author=?", [tree.clone(),user.clone()])?
+        database.exec("UPDATE memberships SET policy=? WHERE tree=? AND user=?", [std.json.encode(p),tree.clone(),user.clone()])?
+        if current_role == "admin" && p.role != "admin" {
+            database.exec("DELETE FROM invitations WHERE tree=? AND issuer=?", [tree.clone(),user.clone()])?
+        }
+        audit(actor.id,"updated",tree,name)?
+        return http.Response.no_content()
+    }
+    let code = secret()?
+    database.exec("INSERT OR REPLACE INTO invitations(hash,tree,username,policy,issuer,expires) VALUES(?,?,?,?,?,unixepoch()+604800)", [digest(code),tree.clone(),name.clone(),std.json.encode(p),actor.id.clone()])?
+    audit(actor.id,"invited",tree,name)?
+    http.Response.json(201,Invitation { code: move code })
+}
+
+priv fn json_list(rows: Vec<str>) -> http.Response {
+    let body = std.text.join(rows,",")
+    http.Response.text(200,"[$body]").with_content_type("application/json")
+}

@@ -1,0 +1,42 @@
+namespace shared
+
+priv fn access_tree() -> Tree {
+    Tree { people: [
+        Person { id: "a", children: [1] },
+        Person { id: "b", children: [2] },
+        Person { id: "c", children: [0] },
+        Person { id: "spouse", children: [1] },
+        Person { id: "other", children: [5] },
+        Person { id: "unrelated" }
+    ] }
+}
+
+priv fn account(role: str) -> str {
+    let users: Vec<Account> = [Account { id: "user", role: role.clone(), tree: std.enc.hex_str(std.crypto.sha256("tree")), people: ["b", "other", "missing"], branches: ["a", "missing"] }]
+    std.json.encode(users)
+}
+
+test "branch includes root and all generations, direct grants do not spread" {
+    let t = access_tree()
+    authorize(mut t, "tree", "user", account("editor"))
+    for i in [0u64, 1, 2, 4] { assert rename(mut t, i, "  New  ") }
+    assert t.people[2].name == "New"
+    for i in [3u64, 5, 6] { assert !rename(mut t, i, "No") }
+    assert t.people[3].name.is_empty()
+}
+
+test "admin and fail closed on policy or tree change" {
+    let t = access_tree()
+    authorize(mut t, "other", "user", account("admin"))
+    assert t.admin
+    for i in 0..6 { assert rename(mut t, i, "Allowed") }
+    assert !rename(mut t, 0, " ")
+    authorize(mut t, "other", "user", account("editor"))
+    assert !t.admin && !rename(mut t, 0, "No")
+    for policy in ["", "bad", account("viewer"), account("unknown"), "[{\"id\":\"user\",\"role\":\"admin\",\"people\":[],\"branches\":[],\"tree\":\"\"},{\"id\":\"user\",\"role\":\"viewer\",\"people\":[],\"branches\":[],\"tree\":\"\"}]"] {
+        authorize(mut t, "tree", "user", policy)
+        assert !rename(mut t, 0, "Denied")
+    }
+    authorize(mut t, "tree", "unknown", account("admin"))
+    assert !rename(mut t, 1, "Denied")
+}

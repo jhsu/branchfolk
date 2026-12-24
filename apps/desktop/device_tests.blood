@@ -1,0 +1,70 @@
+namespace desktop
+
+test "pending browser approval keeps checking until the username arrives" {
+    provide { Device, std.sys.Clock.Fixed } {
+        let c = Connection { attempt: 2, verifier: "test", notice: "Confirm in browser", deadline: 1 }
+        let cmds = ui.Cmds.new<Msg>()
+        check_link(mut c,1,mut cmds)
+        assert cmds.is_empty()
+        handle_exchange(mut c,2,-5,"",mut cmds)
+        assert cmds.len() == 1
+        handle_exchange(mut c,2,-4,"",mut cmds)
+        assert cmds.len() == 2 && c.notice == "Confirm in browser"
+        let user = "{\"username\":\"tester\",\"admin\":false,\"id\":\"123\",\"display\":\"Test\"}"
+        handle_exchange(mut c,2,user.len().to_i32(),user,mut cmds)
+        assert c.account == "tester" && c.notice.is_empty() && c.verifier.is_empty()
+        check_link(mut c,2,mut cmds)
+        assert cmds.len() == 2
+    }
+}
+
+test "expired or cancelled links ignore delayed checks" {
+    provide { Device, std.sys.Clock.Fixed } {
+        let c = Connection { verifier: "expired", notice: "Confirm in browser" }
+        let cmds = ui.Cmds.new<Msg>()
+        check_link(mut c,0,mut cmds)
+        assert c.verifier.is_empty() && c.notice.contains("expired")
+        c.verifier = "cancelled"
+        stop_link(mut c,"")
+        check_link(mut c,0,mut cmds)
+        assert cmds.is_empty() && c.account.is_empty() && c.notice.is_empty()
+    }
+}
+
+test "a Keychain failure preserves the approved account and allows retry" {
+    let c = Connection { account: "tester" }
+    save_status(mut c,-25308,1)
+    assert c.account == "tester" && c.temporary && c.notice.contains("-25308") && c.notice.contains("add blocked")
+    save_status(mut c,-25308,2)
+    assert c.temporary && c.notice.contains("update blocked")
+    save_status(mut c,-25308,4)
+    assert c.temporary && c.notice.contains("Unlock Keychain")
+    save_status(mut c,-25308,5)
+    assert c.temporary && c.notice.contains("apps/desktop/run.sh")
+    save_status(mut c,-25293,1)
+    assert c.temporary && c.notice.contains("denied")
+    save_status(mut c,0,1)
+    assert c.account == "tester" && !c.temporary && c.notice.is_empty()
+}
+
+test "a failed catalog request gives recovery steps without suggesting denied tree access" {
+    let s = initial(shared.Tree { people: [shared.Person { id: "example" }] })
+    transfer_error(mut s,-404)
+    assert s.picker.message.contains("Restart") && !empty_trees(s.picker).contains("owner")
+    transfer_error(mut s,-401)
+    assert s.picker.message.contains("Link account") && !empty_trees(s.picker).contains("owner")
+    s.picker.online = true
+    assert empty_trees(s.picker).contains("owner")
+}
+
+test "an archived upload and a conflicting edit give different recovery steps" {
+    let s = initial(sample())
+    s.picker.action = 2
+    transfer_error(mut s,-409)
+    assert s.picker.message.contains("archived") && !s.picker.message.contains("conflict")
+    s.picker.action = 1
+    transfer_error(mut s,-409)
+    assert s.picker.message.contains("Profile conflict")
+    transfer_error(mut s,-410)
+    assert s.picker.message.contains("restore")
+}

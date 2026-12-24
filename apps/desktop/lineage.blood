@@ -1,0 +1,101 @@
+namespace desktop
+
+priv fn trace(mut s: State) {
+    s.line = if s.maternal { shared.maternal_line(s.tree,s.focus) } else { shared.paternal_line(s.tree,s.focus) }
+    s.generations.clear()
+    s.generations.insert(s.focus,0)
+    for i in 0..s.line.ancestors.len() { s.generations.insert(s.line.ancestors[i],i.to_i64()+1) }
+    for id in s.line.descendants {
+        let .Some(parent) = shared.line_parent(s.tree.people[id],s.maternal) else { continue }
+        let level = s.generations.lookup(parent) ?? 0
+        s.generations.insert(id,level-1)
+    }
+    if s.original_graph.is_none() { return }
+    let g = Graph {}
+    for _ in s.tree.people { g.nodes.push(Node {}) }
+    enqueue(mut g,s.focus,0)
+    for id in s.line.ancestors { enqueue(mut g,id,s.generations.lookup(id) ?? 0) }
+    for id in s.line.descendants { enqueue(mut g,id,s.generations.lookup(id) ?? 0) }
+    arrange(mut g,s.tree,true,s.maternal)
+    s.graph = move g
+    s.camera = .None
+}
+
+priv fn toggle_others(mut s: State) {
+    if s.generations.is_empty() { return }
+    if s.original_graph is .Some(_) {
+        s.graph = std.mem.take(mut s.original_graph).unwrap_or(Graph {})
+        s.camera = s.original_camera
+        if s.focus != s.original_focus { center(mut s) }
+    } else {
+        s.original_graph = .Some(std.mem.replace(mut s.graph,Graph {}))
+        s.original_camera = s.camera
+        s.original_focus = s.focus
+        trace(mut s)
+    }
+}
+
+priv fn choose_line(mut s: State, maternal: bool) {
+    if s.editing { return }
+    let switching = !s.generations.is_empty() && s.maternal != maternal
+    s.maternal = maternal
+    if switching {
+        s.panel = true
+        s.directory = false
+        trace(mut s)
+    } else { toggle_line(mut s) }
+}
+
+priv fn toggle_line(mut s: State) {
+    if s.generations.is_empty() {
+        if !s.panel { open_branch(mut s) }
+        s.panel = true
+        s.directory = false
+        trace(mut s)
+    } else {
+        if s.original_graph.is_some() { toggle_others(mut s) }
+        s.generations.clear()
+        s.line = shared.Lineage {}
+    }
+}
+
+priv fn line_controls(s: State, mut v: ui.View<Msg>) {
+    let active = !s.generations.is_empty()
+    let accent = ui.Color.from_rgb(if s.maternal { 0xdac0ff } else { 0xffce75 },1.0)
+    let bg = ui.Color.from_rgb(if s.maternal { 0x45335c } else { 0x46391f },1.0)
+    let style = v.style(ui.Style { radius: 6.0, color: .Some(accent), bg: .Some(bg) })
+    if active && !s.maternal { v.button_box("line","Paternal line",.Fixed(106.0),.Fixed(30.0),style,.Line) }
+    else { v.button("line","Paternal line",.Line) }
+    if active && s.maternal { v.button_box("maternal","Maternal line",.Fixed(110.0),.Fixed(30.0),style,.Maternal) }
+    else { v.button("maternal","Maternal line",.Maternal) }
+    if !active { return }
+    let hidden = s.original_graph.is_some()
+    v.system_symbol_styled("others",if hidden { "eye.slash" } else { "eye" },32.0,17.0,5,.Color { color: accent },style)
+    v.on_click(.Visibility)
+}
+
+priv fn line_panel(s: State, mut v: ui.View<Msg>, muted: ui.StyleId) {
+    v.text("lineTitle",if s.maternal { "Maternal line" } else { "Paternal line" },v.style(ui.Style { font: ui.Font { scale: 1.35 } }))
+    v.text("basis",if s.maternal { "GEDCOM links · mtDNA unverified" } else { "GEDCOM links · Y-DNA unverified" },muted)
+    v.button("visibility",if s.original_graph.is_some() { "Show other relatives" } else { "Hide other relatives" },.Visibility)
+    v.button("exitLine","Stop tracing",.StopLine)
+    let up = if s.maternal { "MATERNAL" } else { "PATERNAL" }
+    v.text("ancestors","$up ANCESTORS   ·   ${s.line.ancestors.len()}",muted)
+    if s.line.ancestors.is_empty() { v.text("missing",if s.maternal { "No clear mother link" } else { "No clear father link" },muted) }
+    for i in 0..s.line.ancestors.len() {
+        let id = s.line.ancestors[i]
+        let name = s.tree.people[id].name.clone()
+        let mark = if s.tree.people[id].role_only { " *" } else { "" }
+        v.button_box("father$id","${i+1}   $name$mark",.Fill,.Fixed(36.0),ui.StyleId.none(),.Focus(id))
+    }
+    if s.line.cycle { v.text("cycle","Stopped at a repeated person.",muted) }
+    v.text("descendants","$up DESCENDANTS   ·   ${s.line.descendants.len()}",muted)
+    if s.line.descendants.is_empty() { v.text("empty","No descendants on this line",muted) }
+    for id in s.line.descendants {
+        let depth = -(s.generations.lookup(id) ?? 0)
+        v.button_box("son$id","$depth   ${s.tree.people[id].name}",.Fill,.Fixed(36.0),ui.StyleId.none(),.Focus(id))
+    }
+    v.text("guide","Numbers show generations away.",muted)
+    v.text("guide2",if s.maternal { "* Mother inferred from WIFE role." } else { "* Father inferred from HUSB role." },muted)
+    v.text("guide3",if s.maternal { "Each step follows a mother–child link." } else { "Each step follows a father–child link." },muted)
+}

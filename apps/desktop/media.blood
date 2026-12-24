@@ -1,0 +1,167 @@
+namespace desktop
+
+priv fn media_panel(s: State, p: shared.Person, mut v: ui.View<Msg>, muted: ui.StyleId) {
+    let attach = s.tree.attach && p.editable
+    if p.media.is_empty() && !attach { return }
+    v.text("media", "MULTIMEDIA", muted)
+    if attach {
+        v.button_box("attach","Attach media",.Fill,.Fixed(34.0),v.style(ui.Style {
+            radius: 7.0, bg: .Some(ui.Color.from_rgb(0x28634f,1.0)), hover_bg: .Some(ui.Color.from_rgb(0x357c64,1.0))
+        }),.AttachMedia)
+    }
+    for i in 0..p.media.len() {
+        let a = p.media[i]
+        let .Some(obj) = s.tree.objects.get_view(a.object) else { continue }
+        if obj.files.is_empty() { v.text("missing$i", "No files in ${obj.id}", muted) }
+        for j in 0..obj.files.len() {
+            let .Some(f) = obj.files.get_view(j) else { continue }
+            if photo_at(s.gallery, PhotoKey { object: a.object, file: j }) is .Some(photo) {
+                let box = scaled(photo, 256.0, 212.0)
+                v.row("photo$i-$j", ui.Box { justify: .Center }) { mut v =>
+                    v.image("image", box, photo.image)
+                    v.on_click(.OpenMedia { object: a.object, file: j })
+                }
+            }
+            if !a.title.is_empty() { v.text("mt$i-$j", a.title, ui.StyleId.none()) }
+            else if !f.title.is_empty() { v.text("mt$i-$j", f.title, ui.StyleId.none()) }
+            else { v.text("mt$i-$j", f.reference, ui.StyleId.none()) }
+            let meta = if f.format.is_empty() { f.mime.clone() } else { f.format.clone() }
+            if f.path.is_empty() || f.mime.is_empty() {
+                v.text("blocked$i-$j", "Unavailable: ${f.reference}", muted)
+            } else if s.tree.bundled && f.content.is_empty() {
+                if s.local.copy.is_empty() { v.text("absent$i-$j", "Missing from GEDZIP: ${f.path}", muted) }
+                else { v.button("download$i-$j","Download and open",.OpenMedia { object: a.object, file: j }) }
+            } else {
+                v.button_box("open$i-$j", "Open   ·   $meta   ${a.context}", .Fill, .Fixed(34.0), v.style(ui.Style {
+                    radius: 7.0, bg: .Some(ui.Color.from_rgb(0x28634f, 1.0)), hover_bg: .Some(ui.Color.from_rgb(0x357c64, 1.0))
+                }), .OpenMedia { object: a.object, file: j })
+            }
+        }
+    }
+    if !s.media_notice.is_empty() { v.text("mediaNotice", s.media_notice, muted) }
+}
+
+priv fn local_file(folder: str, rel: str) -> Option<str> needs { std.sys.Fs } {
+    let path = if folder.starts_with("/") { folder.clone() } else { std.path.join(".", folder) }
+    let parts = rel.split("/")
+    for i in 0..parts.len() {
+        if parts[i] == ".." || parts[i].is_empty() { return .None }
+        path = std.path.join(path, parts[i])
+        let stat = std.sys.Fs.lstat(path) catch { std.sys.IoError { .. } => return .None }
+        if i + 1 == parts.len() {
+            if stat.kind != .File { return .None }
+        } else if stat.kind != .Dir { return .None }
+    }
+    .Some(move path)
+}
+
+priv fn open_media(tree: shared.Tree, folder: str, obj: u64, index: u64) -> str needs { std.sys.Fs, std.sys.Process } {
+    let .Some(f) = tree.objects[obj].files.get_view(index) else { return "File unavailable" }
+    if f.mime.is_empty() || f.path.is_empty() { return "Unsupported media" }
+    let path = ""
+    if tree.bundled || !f.attachment.is_empty() {
+        if f.content.is_empty() { return "Missing from GEDZIP" }
+        let bytes = std.enc.base64_decode_vec(f.content, .Standard) ?? []
+        let parts = f.path.split(".")
+        if parts[parts.len()-1].contains("/") || parts[parts.len()-1].len() > 12 { return "Unsupported file" }
+        path = std.path.join(folder, "media-$obj-$index.${parts[parts.len() - 1]}")
+        std.sys.Fs.write(path, bytes) catch { std.sys.IoError { .. } => return "Cannot prepare media" }
+    } else {
+        let .Some(file) = local_file(folder, f.path) else { return "Missing or blocked: ${f.path}" }
+        path = move file
+    }
+    let cmd = std.sys.command("/usr/bin/open")
+    std.sys.arg(mut cmd, "-a")
+    let app = if f.mime.starts_with("audio/") || f.mime.starts_with("video/") {
+        "QuickTime Player"
+    } else if f.mime == "text/plain" { "TextEdit" } else { "Preview" }
+    std.sys.arg(mut cmd, app)
+    std.sys.arg(mut cmd, path)
+    let _ = std.sys.Process.run(cmd) catch {
+        std.sys.IoError { .. } => return "Could not open $app"
+        std.sys.Nonzero { .. } => return "Cannot open ${f.path} with $app"
+    }
+    ""
+}
+
+priv fn launch(move state: State) -> u8 needs { ui.WindowHost, std.sys.Fs, std.sys.Process, Photos, Device, database.Native, std.sys.Random, std.sys.Clock, std.sys.Env } {
+    let runner = ui.app.Runner.open<u64, Msg>()
+    defer runner.close()
+    runner.wake_now()
+    while runner.next(
+        mut state,
+        { _s, mut shell => shell.window(1, "Branchfolk", 1220.0, 820.0) },
+        { _id, s, mut v => draw(s, mut v) },
+        { mut s, move msg, mut cmds =>
+            if msg is .AutoSync {
+                auto_tick(mut s,mut cmds) catch { std.sys.IoError { .. } => auto_error(mut s,-1) }
+            } else if msg is .Transfer {
+                finish_transfer(mut s,mut cmds) catch { std.sys.IoError { .. } => sync_failure(mut s) }
+            } else if msg is .Manage {
+                if s.editing { s.connection.notice = "Finish editing first." }
+                else { manage(mut s,false,mut cmds) catch { std.sys.IoError { .. } => sync_failure(mut s) } }
+            } else if msg is .Pick { action, index } {
+                pick(mut s,action,index,mut cmds) catch { std.sys.IoError { .. } => sync_failure(mut s) }
+            } else if msg is .AttachMedia {
+                s.media_notice = choose_attachment(mut s) catch { std.sys.IoError { .. } => "Cannot attach file." }
+            } else if msg is .OpenMedia { object, file } {
+                if !s.local.copy.is_empty() && s.tree.objects[object].files[file].content.is_empty() {
+                    if !s.picker.busy {
+                        let input = shared.Pull { account: s.connection.user.clone(), id: s.local.remote.clone(), object: s.tree.objects[object].uid.clone(), file: file }
+                        s.picker.object = object
+                        s.picker.file = file
+                        send_transfer(mut s,1,"",std.json.encode(input),mut cmds)
+                        s.media_notice = "Downloading…"
+                    }
+                } else {
+                    s.media_notice = open_media(s.tree,if s.tree.bundled || !s.tree.objects[object].files[file].attachment.is_empty() { s.scratch } else { s.local.folder },object,file)
+                }
+            } else if msg is .Connect(action) {
+                if !s.picker.busy && !s.editing {
+                    connection_action(mut s.connection,action,mut cmds)
+                    if action == 0 || action == 5 { saved_account(mut s) catch { std.sys.IoError { .. } => s.connection.notice = "Offline login unavailable. Check local storage." } }
+                    if action == 0 && !s.connection.user.is_empty() {
+                        manage(mut s,false,mut cmds) catch { std.sys.IoError { .. } => sync_failure(mut s) }
+                    }
+                    if action == 2 { s.auto_sync = AutoSync { scheduled: s.auto_sync.scheduled } }
+                    if action == 2 && !s.local.copy.is_empty() {
+                        let old = s.local.clone()
+                        let fresh = open_local(old.root,old.owner,"apps/web/example.ged","") ?? initial(shared.Tree { people: [shared.Person { id: "Disconnected" }] })
+                        replace_tree(mut s,move fresh)
+                    }
+                }
+            } else if msg is .CheckLink(attempt) {
+                let pending = !s.connection.verifier.is_empty()
+                check_link(mut s.connection,attempt,mut cmds)
+                if pending && !s.connection.user.is_empty() {
+                    saved_account(mut s) catch { std.sys.IoError { .. } => s.connection.notice = "Offline login unavailable. Check local storage." }
+                    manage(mut s,true,mut cmds) catch { std.sys.IoError { .. } => sync_failure(mut s) }
+                }
+            } else if msg is .SaveDetails {
+                if s.editing {
+                    s.edit_error = save_local(mut s) catch { std.sys.IoError { .. } => "Save failed. Reopen the tree." }
+                    if s.edit_error.is_empty() {
+                        s.editing = false
+                        let query = s.query.clone()
+                        filter_directory(mut s, move query)
+                    }
+                }
+            } else { update(mut s, move msg, mut cmds) }
+            schedule_sync(mut s,mut cmds)
+        },
+    ) {
+        if runner.has_open_error(1) { return 2 }
+        if runner.window(1) is .Some(info) {
+            if !state.gallery.initialized { Photos.dock_icon() }
+            let changed = false
+            let _ = runner.with_window(1) { mut sh =>
+                for image in state.release { sh.release_image(image) }
+                state.release.clear()
+                let folder = if state.tree.bundled { state.scratch.clone() } else { state.local.folder.clone() }
+                changed = refresh_photos(mut state, folder, mut sh, info.w, info.h)
+            }
+            if changed { runner.invalidate(1) }
+        }
+    }
+    0
+}

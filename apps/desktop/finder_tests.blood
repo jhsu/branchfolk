@@ -1,0 +1,61 @@
+namespace desktop
+
+test "finder ranks names and preserves duplicates" {
+    let tree = shared.Tree { people: [
+        shared.Person { id: "@1@", name: "Benny Jones" },
+        shared.Person { id: "@2@", name: "Ben" },
+        shared.Person { id: "@3@", name: "Jo Ben" },
+        shared.Person { id: "@4@", name: "Ben" },
+        shared.Person { id: "@5@", name: "Zoë Martin" }
+    ] }
+    let f = Finder {}
+    search_names(mut f, tree, " BEN ")
+    assert f.results.len() == 4
+    assert f.results[0] == 1
+    assert f.results[1] == 3
+    assert f.results[2] == 0
+    search_names(mut f, tree, "ZËm")
+    assert f.results.len() == 1 && f.results[0] == 4
+    search_names(mut f, tree, "xyz")
+    advance(mut f, true)
+    assert f.results.is_empty()
+}
+
+test "Ctrl K focuses typing; arrows and Enter jump; Escape cancels" {
+    let s = initial(sample())
+    let sh = ui.Window.headless(.Dark)
+    let w = ui.Scene.open<Msg>(128, 1220.0, 820.0)
+    w.prefer(.Instant)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+    w.input_with(mut s, .Key { key: .Char('k'), mods: ui.Mods { ctrl: true } }, draw, dispatch)
+    assert s.finder.open
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+    w.input_with(mut s, .Key { key: .Down }, draw, dispatch)
+    assert s.finder.cursor == 1
+    w.input_with(mut s, .Key { key: .Char('b') }, draw, dispatch)
+    w.input_with(mut s, .Key { key: .Char('n') }, draw, dispatch)
+    assert s.finder.query == "bn"
+    assert s.finder.results.len() == 1
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+    w.input_with(mut s, .Key { key: .Enter }, draw, dispatch)
+    assert s.focus == 1 && s.panel && !s.finder.open
+    assert s.camera.is_some()
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+    w.input_with(mut s, .Key { key: .Char('k'), mods: ui.Mods { cmd: true } }, draw, dispatch)
+    assert s.finder.open && s.finder.query.is_empty()
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+    w.input_with(mut s, .Key { key: .Escape }, draw, dispatch)
+    assert !s.finder.open && s.focus == 1
+}
+
+test "search and directory resolve translated and alternate names" {
+    let s = initial(shared.parse("0 HEAD\n1 GEDC\n2 VERS 7.0\n0 @I@ INDI\n1 NAME /林/志遠\n2 TRAN Zhiyuan /Lin/\n3 LANG zh-Latn\n1 NAME Daniel /Lin/\n2 TYPE AKA\n1 NAME Daniel /Lin/\n0 TRLR"))
+    assert s.tree.people[0].name == "林志遠"
+    assert s.tree.people[0].aliases.len() == 2
+    for text in ["志遠", "Lin", "Daniel", "Zhiyuan Lin"] {
+        search_names(mut s.finder, s.tree, text.clone())
+        assert s.finder.results.len() == 1
+        filter_directory(mut s, text.clone())
+        assert s.matches.len() == 1
+    }
+}

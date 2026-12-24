@@ -1,0 +1,157 @@
+namespace shared
+
+@derive(std.Json)
+pub struct Scope {
+    pub everyone: bool = false
+    pub people: Vec<str> = []
+    pub families: Vec<str> = []
+    pub descendants: Vec<str> = []
+    pub ancestors: Vec<str> = []
+}
+
+@derive(std.Json)
+pub struct Policy {
+    pub role: str
+    pub read: Scope = Scope {}
+    pub edit: Scope = Scope {}
+    pub media: bool = false
+    pub sync: bool = false
+}
+
+pub fn full_access(policy: Policy) -> bool {
+    policy.role == "owner" || policy.role == "admin"
+}
+
+priv fn expand(tree: Tree, roots: Vec<str>, up: bool, mut included: Vec<bool>) {
+    if roots.is_empty() { return }
+    let seen = Vec.filled(tree.people.len(), false)
+    let queue: Vec<u64> = []
+    for i in 0..tree.people.len() {
+        if roots.contains(tree.people[i].uid) { queue.push(i) }
+    }
+    let n: u64 = 0
+    while n < queue.len() {
+        let i = queue[n]
+        n += 1
+        if seen[i] { continue }
+        seen[i] = true
+        included[i] = true
+        if up {
+            for parent in tree.people[i].parents { queue.push(parent) }
+        } else {
+            for child in tree.people[i].children { queue.push(child) }
+        }
+    }
+}
+
+pub fn coverage(tree: Tree, scope: Scope) -> Vec<bool> {
+    let result = Vec.filled(tree.people.len(), scope.everyone)
+    if !scope.everyone {
+        for family in tree.families {
+            if scope.families.contains(family.uid) {
+                for i in family.members { result[i] = true }
+            }
+        }
+        expand(tree, scope.descendants, false, mut result)
+        expand(tree, scope.ancestors, true, mut result)
+        for i in 0..tree.people.len() {
+            if scope.people.contains(tree.people[i].uid) { result[i] = true }
+        }
+    }
+    result
+}
+
+priv fn links(ids: Vec<u64>, visible: Vec<bool>, positions: Vec<u64>) -> Vec<u64> {
+    let result: Vec<u64> = []
+    for id in ids {
+        if visible[id] { result.push(positions[id]) }
+    }
+    result
+}
+
+// A scoped snapshot is a new, dense graph. Hidden relatives, unlinked
+// objects and objects also linked to hidden people never reach the client.
+pub fn project(move tree: Tree, policy: Policy, actor: str) -> Tree {
+    tree.actor = actor.clone()
+    tree.admin = full_access(policy)
+    tree.attach = tree.admin || (policy.role == "editor" && policy.media)
+    if tree.admin {
+        for p in mut tree.people { p.editable = true }
+        return tree
+    }
+    let visible = coverage(tree,policy.read)
+    let editable = coverage(tree,policy.edit)
+    let positions = Vec.filled(tree.people.len(), 0u64)
+    let blocked = Vec.filled(tree.objects.len(), !policy.media)
+    let count: u64 = 0
+    for i in 0..tree.people.len() {
+        if visible[i] {
+            positions[i] = count
+            count += 1
+        } else if policy.media {
+            for a in tree.people[i].media { blocked[a.object] = true }
+        }
+    }
+    // Distinct OBJE records may reference the same decoded archive path.
+    // Suppress the whole object if one of its files belongs to a hidden person.
+    if policy.media {
+        let private_paths: Set<str> = Set.new()
+        for i in 0..tree.objects.len() {
+            if !blocked[i] { continue }
+            for file in tree.objects[i].files {
+                if !file.path.is_empty() { let _ = private_paths.insert(file.path.clone()) }
+            }
+        }
+        for i in 0..tree.objects.len() {
+            for file in tree.objects[i].files {
+                if private_paths.contains(file.path) { blocked[i] = true; break }
+            }
+        }
+    }
+    let result = Tree { people: [], actor: actor.clone(), bundled: tree.bundled }
+    let objects: Map<u64,u64> = Map.new()
+    for i in 0..tree.people.len() {
+        if !visible[i] { continue }
+        let p = tree.people[i].clone()
+        p.editable = policy.role == "editor" && editable[i]
+        p.suggestible = policy.role == "contributor" && editable[i]
+        p.adoptive = links(p.adoptive,visible,positions)
+        p.foster = links(p.foster,visible,positions)
+        let events: Vec<LifeEvent> = []
+        for event in p.events {
+            let partners = links(event.partners,visible,positions)
+            if partners.len() != event.partners.len() { continue }
+            let entry = event.clone()
+            entry.partners = move partners
+            events.push(move entry)
+        }
+        p.events = move events
+        p.maternal = links(p.maternal, visible, positions)
+        p.paternal = links(p.paternal, visible, positions)
+        p.role_only = false
+        p.parents = links(p.parents, visible, positions)
+        p.children = links(p.children, visible, positions)
+        let refs: Vec<Attachment> = []
+        if policy.media {
+            for a in p.media {
+                if blocked[a.object] { continue }
+                if !objects.contains(a.object) {
+                    objects.insert(a.object,result.objects.len())
+                    result.objects.push(tree.objects[a.object].clone())
+                }
+                refs.push(Attachment { object: objects.lookup(a.object) ?? 0, title: a.title.clone(), context: a.context.clone() })
+            }
+        }
+        p.media = move refs
+        result.people.push(move p)
+    }
+    for i in 0..result.people.len() {
+        if result.people[i].maternal.get_cloned(0) is .Some(parent) {
+            if result.people[parent].sex != "F" { result.people[parent].role_only = true }
+        }
+        if result.people[i].paternal.get_cloned(0) is .Some(parent) {
+            if result.people[parent].sex != "M" { result.people[parent].role_only = true }
+        }
+    }
+    result
+}

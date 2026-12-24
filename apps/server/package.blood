@@ -1,0 +1,16 @@
+Package {
+    name: "server"
+    entry: "server.main"
+    caps: [.Stdio, .Fs, .Env, .Clock, .Net, .Process, .Random, .Scheduler]
+    ffi: Ffi {
+        symbols: ["family_password_*","family_object","family_bucket_configured"]
+        common: Link { c_sources: ["password.c","r2.c"] }
+        macos: Link { libs: ["curl"], frameworks: ["Security"] }
+        linux: Link { libs: ["crypto","curl"] }
+    }
+    deps: [
+        Dep { name: "database", caps: [.Fs, .Env, .Clock, .Random], allow_ffi: true }
+        Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+        Dep { name: "shared", caps: [.Fs, .Env] }
+    ]
+}

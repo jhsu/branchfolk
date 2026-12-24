@@ -1,0 +1,64 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="icon" type="image/png" sizes="32x32" href="/branding/favicon.png?v=3">
+<link rel="icon" type="image/png" sizes="192x192" href="/branding/family-blood-192.png?v=3">
+<link rel="apple-touch-icon" sizes="180x180" href="/branding/apple-touch-icon.png?v=3">
+<title>Family Blood · Family tree</title>
+<link rel="stylesheet" href="style.css">
+<link rel="stylesheet" href="account.css">
+<script type="module" src="tree.js"></script>
+</head>
+<body class="wide signed-out">
+<header>
+  <div class="brand"><img src="/branding/family-blood-192.png" width="38" height="38" alt="">Family Blood</div>
+  <div class="file"><strong id="filename">Example tree</strong><span id="count"></span></div>
+  <button id="saved" aria-haspopup="dialog">Switch trees<svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg></button>
+  <button id="open" aria-label="Import &amp; save" title="Import a GEDCOM or GEDZIP and save it on the local server"><svg viewBox="0 0 24 24"><path d="M12 16V3m-5 5 5-5 5 5M4 14v6h16v-6"/></svg>Import &amp; save</button>
+  <button id="members" hidden>Sharing</button>
+  <button id="admin" hidden>Admin</button>
+  <button id="account">
+    <svg id="linked" hidden role="img" aria-label="Desktop linked" viewBox="0 0 24 24"><path d="M10 13a5 5 0 0 0 7.5.5l3-3a5 5 0 0 0-7-7L12 5M14 11a5 5 0 0 0-7.5-.5l-3 3a5 5 0 0 0 7 7L12 19"/></svg>
+    <span id="transfer" hidden role="status" aria-label="Transferring tree data"></span>
+    <span id="accountName">Account</span>
+  </button>
+  <input hidden type="file" id="folder" webkitdirectory multiple>
+  <input hidden type="file" id="file" accept=".ged,.gedcom,.gdz,.gedzip,text/plain">
+</header>
+<main>
+<section id="workspace" aria-label="Family tree">
+  <nav>
+    <button id="back" aria-label="Back" title="Back">←</button>
+    <button id="home" aria-label="First person" title="First person"><svg viewBox="0 0 24 24"><path d="m3 11 9-8 9 8v10h-7v-7h-4v7H3Z"/></svg></button>
+    <button id="find" aria-haspopup="dialog" aria-keyshortcuts="Control+k Meta+k"><svg viewBox="0 0 24 24"><circle cx="10" cy="10" r="7"/><path d="m15 15 6 6"/></svg>Find person <kbd>Ctrl K</kbd></button>
+    <button id="lineage" aria-pressed="false" title="Trace the recorded paternal line (Y-DNA research)">Paternal line</button>
+    <button id="maternal" aria-pressed="false" title="Trace the recorded maternal line (mtDNA research)">Maternal line</button>
+    <button id="others" hidden aria-label="Hide other relatives" title="Hide other relatives">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2 12Q12 -4 22 12Q12 28 2 12Z"/><circle cx="12" cy="12" r="3"/><path class="slash" d="M3 3L21 21"/></svg>
+    </button>
+  </nav>
+  <div id="canvas" tabindex="0" aria-label="Family tree. Arrow keys pan, plus and minus zoom, F fits the tree."><div id="graph"></div></div>
+  <div class="views" role="group" aria-label="Visualization"><button id="treeView" aria-pressed="true">Tree</button><button id="fanView" aria-pressed="false">Fan</button></div>
+  <div class="zoom"><button id="minus" aria-label="Zoom out">−</button><button id="fit" title="Fit tree" aria-label="Fit tree">100%</button><button id="plus" aria-label="Zoom in">+</button></div>
+  <div class="tools">
+    <button id="center" title="Center selected person" aria-label="Center selected person"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="7"/><circle cx="12" cy="12" r="2"/><path d="M12 1v4m0 14v4M1 12h4m14 0h4"/></svg></button>
+    <button id="arrange" title="Reset card positions" aria-label="Reset card positions"><svg viewBox="0 0 24 24"><path d="M4 4v6h6M4 10a8 8 0 1 1 1 7"/></svg></button>
+    <button id="fullscreen" title="Show person details" aria-label="Show person details" aria-controls="profile" aria-expanded="false"><svg viewBox="0 0 24 24"><path d="M3 4h18v16H3zM14 4v16"/></svg></button>
+  </div>
+  <div class="hint">Drag canvas or cards · Scroll to zoom</div>
+  <div class="overview"><canvas id="map" width="344" height="212" aria-label="Family overview"></canvas><span id="summary"></span></div>
+  <div role="status" id="status" hidden></div>
+</section>
+<aside id="profile" aria-label="Person details"></aside>
+</main>
+<dialog id="command" aria-labelledby="commandTitle">
+  <div class="commandHead"><strong id="commandTitle">Find person</strong><button id="dismiss" aria-label="Close search">Esc</button></div>
+  <input id="search" type="search" placeholder="Type a name or initials…" aria-label="Find person" role="combobox" aria-controls="results" aria-expanded="true" aria-autocomplete="list" autocomplete="off" autofocus>
+  <div id="results" role="listbox" aria-label="People"></div>
+  <footer><span id="matches" role="status"></span><span>↑ ↓ Navigate &nbsp; ↵ Jump to person</span></footer>
+</dialog>
+<dialog id="accountDialog" aria-labelledby="accountTitle"></dialog>
+</body>
+</html>

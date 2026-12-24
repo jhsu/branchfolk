@@ -1,0 +1,51 @@
+namespace desktop
+
+@derive(Copy)
+priv enum DetailField { Name, Birth, Birthplace, Death, Deathplace }
+
+priv fn begin_edit(mut s: State) {
+    if !s.tree.people[s.focus].editable { return }
+    s.draft = shared.details(s.tree.people[s.focus])
+    s.edit_error = ""
+    s.editing = true
+}
+
+priv fn detail_field(mut v: ui.View<Msg>, key: str, label: str, value: str, field: DetailField, muted: ui.StyleId) {
+    v.text("label-$key", label, muted)
+    v.field(key, label, value, ui.FieldSpec {}) { move text => .Draft { field: field, value: move text } }
+}
+
+priv fn profile_controls(s: State, p: shared.Person, mut v: ui.View<Msg>, muted: ui.StyleId) {
+    if !p.editable {
+        v.col("restricted", ui.Box { gap: 6.0, pad: ui.Insets.all(12.0), style: v.style(ui.Style {
+            radius: 8.0, bg: .Some(ui.Color.from_rgb(0x403724, 1.0))
+        }) }) { mut v =>
+            v.text("status", "View only  ·  ${s.tree.actor}", v.style(ui.Style { color: .Some(ui.Color.from_rgb(0xffda8f, 1.0)) }))
+            v.text("reason", "You can’t edit this person.", ui.StyleId.none())
+        }
+        return
+    }
+    let primary = v.style(ui.Style {
+        radius: 8.0, bg: .Some(ui.Color.from_rgb(0x28634f, 1.0)), hover_bg: .Some(ui.Color.from_rgb(0x357c64, 1.0))
+    })
+    if !s.editing {
+        let role = if s.tree.admin { "Admin" } else { "Can edit" }
+        v.text("user", "${s.tree.actor} · $role", muted)
+        v.button_box("edit", "Edit details", .Fill, .Fixed(36.0), primary, .EditDetails)
+        return
+    }
+    detail_field(mut v, "name", "Display name", s.draft.name, .Name, muted)
+    detail_field(mut v, "birth", "Birth date", s.draft.birth, .Birth, muted)
+    detail_field(mut v, "birthplace", "Birthplace", s.draft.birthplace, .Birthplace, muted)
+    let status = if s.draft.deceased { "Deceased: Yes" } else { "Deceased: No" }
+    v.button_box("deceased", status, .Fill, .Fixed(32.0), ui.StyleId.none(), .Deceased(!s.draft.deceased))
+    if s.draft.deceased || !s.draft.death.is_empty() || !s.draft.deathplace.is_empty() {
+        detail_field(mut v, "death", "Death date", s.draft.death, .Death, muted)
+        detail_field(mut v, "deathplace", "Place of death", s.draft.deathplace, .Deathplace, muted)
+    }
+    if !s.edit_error.is_empty() { v.text("error", s.edit_error, ui.StyleId.none()) }
+    v.row("actions", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+        v.button_box("save", "Save", .Fixed(165.0), .Fixed(36.0), primary, .SaveDetails)
+        v.button("cancel", "Cancel", .CancelEdit)
+    }
+}

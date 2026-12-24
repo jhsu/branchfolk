@@ -1,0 +1,111 @@
+namespace server
+
+priv fn eligible(p: shared.Policy) -> bool { shared.full_access(p) || p.sync }
+
+priv fn catalog(actor: User) -> http.Response needs { database.Native } fails { std.sys.IoError } {
+    let result = shared.Catalog { account: actor.id.clone() }
+    result.archived_digests = database.rows("SELECT digest FROM trees JOIN archived_trees ON trees.id=archived_trees.tree WHERE owner=?",[actor.id.clone()])?
+    for id in database.rows("SELECT tree FROM memberships WHERE user=? ORDER BY rowid",[actor.id.clone()])? {
+        let .Some(p) = policy_for(id,actor.id)? else { continue }
+        if !eligible(p) { continue }
+        let count: u64 = 0
+        if shared.full_access(p) || p.read.everyone {
+            count = std.num.parse_u64(database.one("SELECT count(*) FROM people WHERE tree=?",[id.clone()])?) ?? 0
+        } else {
+            for visible in shared.coverage(database.load(id,false)?,p.read) { if visible { count += 1 } }
+        }
+        if count == 0 { continue }
+        let hash = if p.role == "owner" { database.one("SELECT digest FROM trees WHERE id=?",[id.clone()])? } else { "" }
+        result.trees.push(shared.Remote { id: id.clone(), title: database.info(id)?.title.clone(), count: count, role: p.role.clone(), digest: move hash })
+    }
+    http.Response.json(200,result)
+}
+
+// One transaction per tree. A retry of an already applied profile is a no-op.
+// Compare only submitted profiles, so unrelated server edits survive a sync.
+priv fn desktop_sync(req: http.Request, actor: User) -> http.Response needs { Bucket, database.Native, std.sys.Clock, std.sys.Random, std.sys.Env, std.sys.Fs } fails { std.sys.IoError } {
+    if req.route_id() == 40 { return catalog(actor)? }
+    if req.route_id() == 42 {
+        if (req.header("X-Account") ?? "") != actor.id { return http.Response.status(403) }
+        let bytes = req.body_bytes()
+        let hash = std.enc.hex_str(std.crypto.sha256(bytes))
+        let id = database.existing(actor.id,hash)?
+        if id.is_empty() {
+            let tree = shared.import_bytes(bytes)
+            if !tree.error.is_empty() { return http.Response.status(422) }
+            let title = std.text.from_utf8(std.enc.percent_decode_bytes(req.header("X-Filename") ?? "") ?? []) ?? ""
+            if title.is_empty() || title.len() > 512 { title = "Desktop tree" }
+            id = create_import(actor.id,hash,title,false,mut tree,bytes)?
+        }
+        if archived(id)? { return http.Response.text(410,"This tree is archived.") }
+        return http.Response.json(200,shared.Published { id: move id })
+    }
+    let .Ok(input) = try req.json<shared.Pull>() else { return http.Response.status(400) }
+    if input.account != actor.id { return http.Response.status(403) }
+    let id = input.id.clone()
+    let .Some(p) = policy_for(id,actor.id)? else {
+        if archived(id)? && database.one("SELECT owner FROM trees WHERE id=?",[id.clone()])? == actor.id {
+            return http.Response.text(410,"This tree is archived.")
+        }
+        return http.Response.status(403)
+    }
+    if !eligible(p) { return http.Response.status(403) }
+    if input.uploads.len() > 1 || (!input.uploads.is_empty() && !input.object.is_empty()) { return http.Response.status(400) }
+    let tree = shared.project(database.load(id,p.media || shared.full_access(p))?,p,actor.display)
+    if tree.people.is_empty() { return http.Response.status(403) }
+    let meta = database.info(id)?
+    if !input.object.is_empty() && !input.edits.is_empty() { return http.Response.status(400) }
+    let revision = meta.revision
+    if !input.edits.is_empty() {
+        let indices: Map<str,u64> = Map.new()
+        for i in 0..tree.people.len() { indices.insert(tree.people[i].id.clone(),i) }
+        for edit in input.edits {
+            let .Some(i) = indices.lookup(edit.id) else { return http.Response.status(403) }
+            if !tree.people[i].editable { return http.Response.status(403) }
+            let before = std.json.encode(shared.details(tree.people[i]))
+            if before == std.json.encode(edit.details) { continue }
+            if before != std.json.encode(edit.base) { return http.Response.text(409,"Conflicting profile: ${edit.id}") }
+            if !shared.update_details(mut tree,i,edit.details).is_empty() { return http.Response.status(422) }
+            // Never persist redacted graph indices or media references.
+            let full = database.decode<shared.Person>(database.one("SELECT record FROM people WHERE tree=? AND uid=?",[id.clone(),tree.people[i].uid.clone()])?)?
+            let single = shared.Tree { people: [move full] }
+            single.people[0].editable = true
+            let _ = shared.update_details(mut single,0,edit.details)
+            let _ = database.record(id,mut single.people[0],actor.id,revision,false,true)?
+            revision += 1
+            tree.people[i].version = single.people[0].version
+        }
+    }
+    for item in input.uploads {
+        let result = upload(id,actor,p,item)?
+        if result.status >= 400 { return result }
+        revision = database.info(id)?.revision
+        tree = shared.project(database.load(id,true)?,p,actor.display)
+    }
+    tree.bundled = true
+    for obj in mut tree.objects {
+        if !input.object.is_empty() && input.object != obj.uid { continue }
+        for j in 0..obj.files.len() {
+            if !input.object.is_empty() && j != input.file { continue }
+            if !input.media && input.object.is_empty() { obj.files[j].content = ""; continue }
+            let f = obj.files[j].clone()
+            if !f.attachment.is_empty() {
+                if input.separate && input.object.is_empty() { continue }
+                obj.files[j].content = std.enc.base64_str(object_bytes(id,f.attachment)?,.Standard)
+            }
+            else if meta.example && assets().contains(f.path) && f.path.starts_with("media/") {
+                obj.files[j].content = std.enc.base64_str(std.sys.Fs.read("apps/web/${f.path}")?,.Standard)
+            }
+        }
+    }
+    if !input.object.is_empty() {
+        for obj in tree.objects {
+            if obj.uid == input.object && input.file < obj.files.len() {
+                let file = obj.files[input.file]
+                if !file.content.is_empty() { return http.Response.json(200,file) }
+            }
+        }
+        return http.Response.status(404)
+    }
+    http.Response.json(200,shared.Replica { id: move id, revision: revision, tree: move tree, role: p.role.clone() })
+}

@@ -1,0 +1,189 @@
+namespace desktop
+
+priv struct Sector {
+    id: u64
+    depth: u64
+    start: f32
+    end: f32
+    down: bool = false
+    branch: u64
+}
+
+priv fn fan_branch(tree: shared.Tree, mut sectors: Vec<Sector>, move part: Sector, mut path: Vec<u64>) {
+    let id = part.id
+    let depth = part.depth
+    let start = part.start
+    let span = part.end-start
+    let branch = part.branch
+    let down = part.down
+    if depth > 0 || !down { sectors.push(move part) }
+    if depth == 3 { return }
+    path.push(id)
+    let ids: Vec<u64> = []
+    if down {
+        for child in tree.people[id].children {
+            if !path.contains(child) { ids.push(child) }
+        }
+    } else {
+        for parent in tree.people[id].parents {
+            if !path.contains(parent) { ids.push(parent) }
+        }
+    }
+    // Give larger sibling groups enough room in the next visible ring.
+    let weights: Vec<u64> = []
+    let total: u64 = 0
+    for next in ids {
+        let weight = if down && depth < 2 { std.num.max(2u64,tree.people[next].children.len()) } else { 1u64 }
+        weights.push(weight)
+        total += weight
+    }
+    if !down { total = std.num.max(2u64,total) }
+    let used: u64 = 0
+    for i in 0..ids.len() {
+        let left = start+span*used.to_f32()/total.to_f32()
+        used += weights[i]
+        fan_branch(tree,mut sectors,Sector {
+            id: ids[i], down: down, depth: depth+1, start: left,
+            end: start+span*used.to_f32()/total.to_f32(), branch: if depth == 0 { i } else { branch }
+        },mut path)
+    }
+    let _ = path.pop() ?? 0
+}
+
+priv fn root_fan(mut s: State, id: u64) {
+    let path: Vec<u64> = []
+    s.fan.clear()
+    // Leave the original opening for leaves; widen it for larger families.
+    let person = s.tree.people[id]
+    let degrees: f32 = if person.children.is_empty() { 60.0 } else if person.parents.is_empty() { 180.0 } else if person.children.len() >= 3 { 135.0 } else { 100.0 }
+    let split = 1.5707963-degrees*3.14159265/360.0
+    let upper = if person.parents.is_empty() || person.children.is_empty() { split } else { split-3.14159265/14.0 }
+    fan_branch(s.tree,mut s.fan,Sector { id: id, depth: 0, start: -3.14159265-upper, end: upper, branch: 0 },mut path)
+    fan_branch(s.tree,mut s.fan,Sector { id: id, depth: 0, start: split, end: 3.14159265-split, branch: 0, down: true },mut path)
+    s.camera = .None
+}
+
+priv fn switch_view(mut s: State, fan: bool) {
+    if fan == !s.fan.is_empty() { return }
+    if fan {
+        if !s.generations.is_empty() { toggle_line(mut s) }
+        s.tree_camera = s.camera
+        s.tree_focus = s.focus
+        s.panel = true
+        s.directory = false
+        root_fan(mut s,s.focus)
+    } else {
+        s.fan.clear()
+        if !s.graph.nodes[s.focus].placed { s.graph = layout(s.tree,s.focus) }
+        if s.tree_focus == s.focus { s.camera = s.tree_camera }
+        else { center(mut s) }
+    }
+}
+
+priv fn view_camera(s: State,size: ui.Size) -> Camera {
+    if s.camera is .Some(cam) { return cam }
+    if s.fan.is_empty() { return fitted(s.graph,size) }
+    let depth: u64 = 1
+    for part in s.fan { depth = std.num.max(depth,part.depth) }
+    let radius = 100.0+136.0*depth.to_f32()
+    Camera { x: 0.0,y: 0.0,scale: std.num.clamp((std.num.min(size.w*0.5-18.0,size.h*0.5-43.0))/radius,0.1,1.35) }
+}
+
+priv fn fan_hit(parts: Vec<Sector>,cam: Camera,size: ui.Size,x: f32,y: f32) -> Option<u64> {
+    let dx = (x-size.w*0.5)/cam.scale+cam.x
+    let dy = (y-size.h*0.5)/cam.scale+cam.y
+    let radius = std.f32.sqrt(dx*dx+dy*dy)
+    if radius <= 100.0 { return .Some(parts[0].id) }
+    let angle = std.f32.atan2(dy,dx)
+    if angle > 3.14159265-parts[0].end { angle -= 6.2831853 }
+    for p in parts {
+        let outer = 100.0+136.0*p.depth.to_f32()
+        if radius > outer-136.0 && radius <= outer && angle >= p.start && angle < p.end { return .Some(p.id) }
+    }
+    .None
+}
+
+priv fn fan_label(mut v: ui.View<Msg>, text: str, x: f32, y: f32, z: f32, size: f32) {
+    let font = ui.Font { size_pt: size*z, face: ui.FACE_SEMIBOLD }
+    let width = v.measure_text(text,font)
+    if width > 114.0*z { font.size_pt *= 114.0*z/width }
+    let advance = v.measure_text(text,font)
+    let _ = v.paint_text(text,ui.PaintText {
+        at: ui.Rect.new(x-advance*0.5,y-14.0*z,122.0*z,28.0*z)
+        font: font, color: ui.Color.from_rgb(0xf5faf6,1.0)
+    })
+}
+
+priv fn fan_year(date: str) -> str {
+    for token in date.split(" ") {
+        if token.len() == 4 && (std.num.parse_u64(token) ?? 0) > 0 { return token.clone() }
+    }
+    ""
+}
+
+// Keep the labels readable at overview zoom, just outside each set of rings.
+priv fn fan_direction(mut v: ui.View<Msg>, origin: ui.canvas.Pt, depth: u64, z: f32, down: bool) {
+    if depth == 0 { return }
+    let title = if down { "↓ DESCENDANTS" } else { "↑ ANCESTORS" }
+    let font = ui.Font { size_pt: 13.0, face: ui.FACE_SEMIBOLD }
+    let width = v.measure_text(title,font)
+    let offset = (100.0+136.0*depth.to_f32())*z+22.0
+    let y = if down { origin.y+offset } else { origin.y-offset }
+    let _ = v.paint_text(title,ui.PaintText {
+        at: ui.Rect.new(origin.x-width*0.5,y-9.0,width+4.0,20.0)
+        font: font, color: ui.Color.from_rgb(if down { 0xdab6ff } else { 0xa2e4cd },1.0)
+    })
+}
+
+priv fn paint_fan(s: State, cam: Camera, size: ui.Size, mut v: ui.View<Msg>) {
+    let origin = project_point(ui.canvas.Pt.new(0.0,0.0),cam,size)
+    let z = cam.scale
+    let first: u64 = 0
+    while first < s.fan.len() {
+        let limit = std.num.min(first+ui.canvas.CTX_STROKES,s.fan.len())
+        v.canvas_static("fan$first",size) { mut c =>
+            let colors: [u32;9] = [0x245748,0x296958,0x367964,0x754630,0x895638,0x99663e,0x254f70,0x325e83,0x406d91]
+            let descendants: [u32;3] = [0x65428c,0x7956a1,0x8663ae]
+            for i in first..limit {
+                let p = s.fan[i]
+                let radius = if i == 0 { 49.0 } else { 32.0+136.0*p.depth.to_f32() }
+                let color = if i == 0 { 0x186e68u32 } else if p.id == s.focus { 0x50739bu32 } else if p.down { descendants[p.depth-1] } else { colors[(p.branch%3)*3+p.depth-1] }
+                let gap = std.num.min(2.2/radius,(p.end-p.start)*0.1)
+                c.arc(origin,radius*z,if i == 0 { 0.0 } else { p.start+gap },
+                    if i == 0 { 6.2831853 } else { p.end-gap },
+                    ui.canvas.StrokeStyle { width: (if i == 0 { 98.0 } else { 131.0 })*z, ink: ui.Color.from_rgb(color,1.0) })
+            }
+        }
+        first = limit
+    }
+    v.stack("labels",ui.Box { w: .Fixed(size.w),h: .Fixed(size.h) }) { mut v =>
+        let up: u64 = 0
+        let down: u64 = 0
+        for p in s.fan {
+            if p.down { down = std.num.max(down,p.depth) }
+            else { up = std.num.max(up,p.depth) }
+            let person = s.tree.people[p.id]
+            let angle = (p.start+p.end)*0.5
+            let radius = if p.depth == 0 { 0.0 } else { (32.0+136.0*p.depth.to_f32())*z }
+            let x = origin.x+radius*std.f32.cos(angle)
+            let y = origin.y+radius*std.f32.sin(angle)
+            let words = person.name.split(" ")
+            let last = if words.len() > 1 { words.pop() ?? "" } else { "" }
+            let dates = fan_year(person.birth)
+            let death = fan_year(person.death)
+            if !death.is_empty() {
+                if !dates.is_empty() { dates.push(" – ") }
+                dates.push(death)
+            }
+            let font: f32 = if p.depth == 0 { 25.0 } else { 21.0 }
+            let label_scale = if p.depth == 0 { z } else { std.num.min(z,radius*(p.end-p.start)/145.0) }
+            let top = y-(if dates.is_empty() { 0.0 } else { 12.0*label_scale })-(if last.is_empty() { 0.0 } else { 12.0*label_scale })
+            fan_label(mut v,std.text.join(words," "),x,top,label_scale,font)
+            if !last.is_empty() { fan_label(mut v,last,x,top+24.0*label_scale,label_scale,font) }
+            if !dates.is_empty() { fan_label(mut v,dates,x,2.0*y-top,label_scale,17.0) }
+        }
+        fan_direction(mut v,origin,up,z,false)
+        fan_direction(mut v,origin,down,z,true)
+        if s.fan.len() == 1 { fan_label(mut v,"No parents or children",origin.x,origin.y+130.0*z,z,15.0) }
+    }
+}

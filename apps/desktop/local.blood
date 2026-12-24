@@ -1,0 +1,103 @@
+namespace desktop
+
+priv struct Local {
+    root: str = ""
+    id: str = ""
+    owner: str = ""
+    folder: str = ""
+    digest: str = ""
+    copy: str = ""
+    remote: str = ""
+    title: str = ""
+    generation: str = ""
+    pending: u64 = 0
+}
+
+priv fn local_schema(root: str) needs { database.Native, std.sys.Fs } fails { std.sys.IoError } {
+    database.begin(root)?
+    errdefer database.Native.close()
+    database.migrate("desktop")?
+    copy_schema()?
+    database.exec("CREATE TABLE IF NOT EXISTS folders(tree TEXT PRIMARY KEY REFERENCES trees(id), path TEXT NOT NULL)", [])?
+}
+
+priv fn list_local(root: str, owner: str) -> u8 needs { database.Native, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+    local_schema(root)?
+    defer database.Native.close()
+    for row in database.rows("SELECT id||'  '||title FROM trees WHERE owner=? ORDER BY rowid",[owner.clone()])? {
+        std.sys.Stdio.write_out("$row\n")?
+    }
+    database.commit()?
+    0
+}
+
+priv fn local_access(mut tree: shared.Tree, owner: str, digest: str) needs { std.sys.Env, std.sys.Fs } {
+    let file = std.sys.Env.var("FAMILY_PERMISSIONS") ?? ""
+    if file.is_empty() && owner.is_empty() {
+        tree.actor = "Local owner"
+        tree.attach = true
+        tree.admin = true
+        for p in mut tree.people { p.editable = true }
+    } else {
+        let policy = std.sys.Fs.read_text(file) ?? ""
+        shared.authorize_digest(mut tree,digest,owner,policy)
+    }
+}
+
+priv fn open_local(root: str, owner: str, file: str, existing: str) -> State needs { database.Native, std.sys.Random, std.sys.Clock, std.sys.Fs, std.sys.Env } fails { std.sys.IoError } {
+    local_schema(root)?
+    defer database.Native.close()
+    let local = Local { root: root.clone(), owner: owner.clone(), id: existing.clone() }
+    let tree = shared.Tree { people: [] }
+    if existing.is_empty() {
+        let source = std.sys.Fs.read(file)?
+        local.digest = std.enc.hex_str(std.crypto.sha256(source))
+        local.id = database.existing(owner,local.digest)?
+        if local.id.is_empty() {
+            tree = shared.import_bytes(source)
+            if !tree.error.is_empty() { return State { tree: move tree, graph: Graph {} } }
+            local.id = database.create(owner,local.digest,file,false,mut tree)?
+            database.preserve(local.id,source)?
+        }
+        let cwd = std.sys.Env.var("PWD") ?? ""
+        let path = std.path.join(cwd,file)
+        local.folder = std.path.parent(path) ?? ""
+        database.exec("INSERT OR REPLACE INTO folders VALUES(?,?)",[local.id.clone(),local.folder.clone()])?
+    } else {
+        local.digest = database.one("SELECT digest FROM trees WHERE owner=? AND id=?", [owner.clone(),existing.clone()])?
+        if local.digest.is_empty() { fail database.error() }
+        local.folder = database.one("SELECT path FROM folders WHERE tree=?", [existing.clone()])?
+    }
+    if tree.people.is_empty() { tree = database.load(local.id,true)? }
+    local.pending = std.num.parse_u64(database.one("SELECT count(*) FROM pending JOIN changes USING(operation) WHERE tree=?", [local.id.clone()])?) ?? 0
+    overlay(mut tree,mut local)?
+    database.commit()?
+    local_access(mut tree,owner,local.digest)
+    let state = initial(move tree)
+    state.local = move local
+    state
+}
+
+priv fn save_local(mut s: State) -> str needs { database.Native, std.sys.Random, std.sys.Clock, std.sys.Fs, std.sys.Env } fails { std.sys.IoError } {
+    database.begin(s.local.root)?
+    defer database.Native.close()
+    if s.local.id.is_empty() && !s.local.copy.is_empty() { return save_draft(mut s)? }
+    let id = s.local.id.clone()
+    let i = s.focus
+    let version = s.tree.people[i].version
+    let tree = database.load(id,false)?
+    if i >= tree.people.len() || tree.people[i].uid != s.tree.people[i].uid || tree.people[i].version != version {
+        return "Changed elsewhere. Reopen the tree."
+    }
+    local_access(mut tree,s.local.owner,s.local.digest)
+    let error = shared.update_details(mut tree,i,s.draft)
+    if !error.is_empty() { return error }
+    let revision = database.info(id)?.revision
+    let _ = database.record(id,mut tree.people[i],tree.actor,revision,true,true)?
+    database.commit()?
+    let refs = s.tree.people[i].media.clone()
+    s.tree.people[i] = tree.people[i].clone()
+    s.tree.people[i].media = move refs
+    s.local.pending += 1
+    ""
+}

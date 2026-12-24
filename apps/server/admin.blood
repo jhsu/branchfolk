@@ -1,0 +1,59 @@
+namespace server
+
+@derive(std.Json)
+priv struct TreeAction {
+    action: str
+    version: u64
+    title: str = ""
+    confirmed: bool = false
+}
+
+priv fn archived(id: str) -> bool needs { database.Native } fails { std.sys.IoError } {
+    !database.one("SELECT tree FROM archived_trees WHERE tree=?", [id.clone()])?.is_empty()
+}
+
+// The request transaction holds a write lock across version and archive checks.
+// Remove dependent rows first; retain the administrator audit trail.
+priv fn delete_archived_tree(id: str) needs { database.Native } fails { std.sys.IoError } {
+    database.exec("DELETE FROM pending WHERE operation IN (SELECT operation FROM changes WHERE tree=?)",[id.clone()])?
+    database.exec("INSERT INTO discarded SELECT object FROM attachments WHERE tree=? AND content=''",[id.clone()])?
+    for table in ["attachments","proposals","changes","invitations","memberships","originals","media","people","archived_trees"] {
+        database.exec("DELETE FROM $table WHERE tree=?",[id.clone()])?
+    }
+    database.exec("DELETE FROM trees WHERE id=?",[id.clone()])?
+}
+
+// Administrative access covers catalog metadata only. Reading any family
+// records still goes through the ordinary membership and projection checks.
+priv fn manage_trees(req: http.Request, actor: User) -> http.Response needs { database.Native } fails { std.sys.IoError } {
+    if !actor.admin { return http.Response.status(403) }
+    if req.route_id() == 50 {
+        let query = "SELECT json_object('id',t.id,'title',t.title,'owner',u.username,'revision',t.revision,'version',t.policy_version,"
+        query.push("'people',(SELECT count(*) FROM people WHERE tree=t.id),'members',(SELECT count(*) FROM memberships WHERE tree=t.id),")
+        query.push("'archived',a.tree IS NOT NULL,'access',EXISTS(SELECT 1 FROM memberships WHERE tree=t.id AND user=?)) ")
+        query.push("FROM trees t JOIN users u ON u.id=t.owner LEFT JOIN archived_trees a ON a.tree=t.id ORDER BY t.title COLLATE NOCASE,u.username,t.id")
+        return json_list(database.rows(query,[actor.id.clone()])?)
+    }
+    let id = req.param(0) ?? ""
+    let .Ok(input) = try req.json<TreeAction>() else { return http.Response.status(400) }
+    let version = database.one("SELECT policy_version FROM trees WHERE id=?",[id.clone()])?
+    if version.is_empty() { return http.Response.text(404,"Tree not found.") }
+    if version != "${input.version}" { return http.Response.text(409,"This tree changed. Refresh the list and try again.") }
+    let inactive = archived(id)?
+    if input.action == "delete" {
+        if !inactive { return http.Response.text(409,"Archive this tree before deleting it.") }
+        if !input.confirmed { return http.Response.text(400,"Confirm permanent deletion first.") }
+        delete_archived_tree(id)?
+    } else if input.action == "rename" {
+        let title = input.title.trim()
+        if title.is_empty() || title.len() > 512 { return http.Response.text(400,"Enter a title of up to 512 UTF-8 bytes.") }
+        for c in title.chars() { if c < 32 { return http.Response.text(400,"Enter a single-line title.") } }
+        database.exec("UPDATE trees SET title=? WHERE id=?",[title,id.clone()])?
+    } else if input.action == "archive" && !inactive {
+        database.exec("INSERT INTO archived_trees(tree) VALUES(?)",[id.clone()])?
+    } else if input.action == "restore" && inactive {
+        database.exec("DELETE FROM archived_trees WHERE tree=?",[id.clone()])?
+    } else { return http.Response.text(400,"Invalid tree action.") }
+    audit(actor.id,"tree.${input.action}",id,"")?
+    http.Response.no_content()
+}

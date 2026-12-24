@@ -1,0 +1,35 @@
+namespace shared
+
+test "private scopes reindex links, filter shared attachments and intersect edits" {
+    let ref = Attachment { object: 0, title: "private", context: "" }
+    let t = Tree { people: [
+        Person { id: "P", uid: "p", children: [2], media: [ref.clone()] },
+        Person { id: "Q", uid: "q", children: [2] },
+        Person { id: "C", uid: "c", parents: [0,1], media: [ref.clone()] }
+    ], objects: [MediaObject { id: "X" }] }
+    let policy = Policy { role: "editor", read: Scope { descendants: ["q"] }, edit: Scope { people: ["p","c"] }, media: true }
+    let limited = project(t.clone(),policy,"user")
+    assert limited.people.len() == 2
+    assert !limited.people[0].editable && limited.people[1].editable
+    assert limited.people[1].parents.len() == 1 && limited.people[1].parents[0] == 0
+    assert limited.people[0].children[0] == 1
+    assert limited.people[1].media.is_empty() && limited.objects.is_empty()
+    let ancestors = coverage(t,Scope { ancestors: ["c"] })
+    assert ancestors[0] && ancestors[1] && ancestors[2]
+    assert project(move t,Policy { role: "viewer" },"user").people.is_empty()
+}
+
+test "distinct objects cannot expose the same private file through a second path spelling" {
+    let source = "0 HEAD\n1 GEDC\n2 VERS 7.0\n0 @a@ INDI\n1 NAME A\n1 OBJE @x@\n0 @b@ INDI\n1 NAME B\n1 OBJE @y@\n0 @x@ OBJE\n1 FILE private%20photo.jpg\n2 FORM image/jpeg\n0 @y@ OBJE\n1 FILE private photo.jpg\n2 FORM image/jpeg\n0 TRLR"
+    let tree = import_bytes(source)
+    assert tree.error.is_empty()
+    assert tree.objects[0].files[0].path == tree.objects[1].files[0].path
+    tree.people[0].uid = "a"
+    tree.people[1].uid = "b"
+    let policy = Policy { role: "viewer", read: Scope { people: ["a"] }, media: true }
+    let viewable = project(tree.clone(),policy,"one")
+    assert viewable.people.len() == 1 && viewable.people[0].media.is_empty()
+    assert viewable.objects.is_empty()
+    policy.read.everyone = true
+    assert project(move tree,policy,"both").objects.len() == 2
+}

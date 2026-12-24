@@ -1,0 +1,284 @@
+namespace desktop
+
+// Server snapshots are separate from user imports. Only an explicit owner
+// match may write through to a local import; stopping sync keeps that import.
+priv fn copy_schema() needs { database.Native } fails { std.sys.IoError } {
+    database.exec("CREATE TABLE IF NOT EXISTS uploads(scope TEXT,hash TEXT,payload TEXT NOT NULL,pending INTEGER NOT NULL,PRIMARY KEY(scope,hash))",[])?
+    database.exec("CREATE TABLE IF NOT EXISTS saved_accounts(fingerprint TEXT PRIMARY KEY, account TEXT NOT NULL)",[])?
+    database.exec("CREATE TABLE IF NOT EXISTS copies(key TEXT PRIMARY KEY, profile TEXT NOT NULL, remote TEXT NOT NULL, title TEXT NOT NULL, linked TEXT UNIQUE REFERENCES trees(id), media INTEGER NOT NULL, snapshot TEXT NOT NULL, generation INTEGER DEFAULT 1, UNIQUE(profile,remote))",[])?
+    database.exec("CREATE TABLE IF NOT EXISTS drafts(key TEXT REFERENCES copies(key) ON DELETE CASCADE, xref TEXT, operation TEXT UNIQUE, patch TEXT NOT NULL, PRIMARY KEY(key,xref))",[])?
+}
+
+priv struct Choice {
+    remote: shared.Remote
+    key: str = ""
+    local: str = ""
+    link: bool = false
+    selected: bool = false
+    media: bool = false
+    saved: bool = false
+    uploading: str = ""
+    generation: str = ""
+    revision: u64 = 0
+}
+
+priv struct Picker {
+    staged: Option<shared.Replica> = .None
+    open: bool = false
+    busy: bool = false
+    online: bool = false
+    can_publish: bool = false
+    first: bool = false
+    choices: Vec<Choice> = []
+    locals: Vec<LocalItem> = []
+    action: u64 = 0
+    index: u64 = 0
+    message: str = ""
+    confirm: str = ""
+    publish: str = ""
+    object: u64 = 0
+    file: u64 = 0
+    completed: u64 = 0
+}
+
+@derive(std.Json)
+priv struct LocalItem {
+    id: str
+    title: str
+    digest: str = ""
+    archived: bool = false
+    linked: bool = false
+    matching: bool = false
+    separate: bool = false
+}
+
+priv fn filename(title: str) -> str {
+    let parts = title.split("/")
+    parts[parts.len()-1].clone()
+}
+
+priv fn profile_key(s: State) -> str {
+    let fields: Vec<str> = [s.local.owner.clone(),s.connection.server.clone(),s.connection.user.clone()]
+    std.enc.hex_str(std.crypto.sha256(std.json.encode(fields)))
+}
+
+// Offline reopening requires possession of the same saved Keychain login.
+// The database retains a fingerprint, never the bearer credential.
+priv fn saved_account(mut s: State) needs { database.Native, Device, std.sys.Fs } fails { std.sys.IoError } {
+    if s.connection.temporary || !valid_origin(s.connection.server) { return }
+    let bytes = Vec.zeroed_u8(32)
+    if Device.connect(s.connection.server,"",6,mut bytes) != 32 { return }
+    let key = std.enc.hex_str(bytes)
+    local_schema(s.local.root)?
+    defer database.Native.close()
+    if s.connection.offline {
+        let text = database.one("SELECT account FROM saved_accounts WHERE fingerprint=?",[key])?
+        if !text.is_empty() {
+            read_account(mut s.connection,text)
+            s.connection.offline = true
+        }
+    } else if !s.connection.user.is_empty() {
+        let user = RemoteUser { id: s.connection.user.clone(), username: s.connection.account.clone() }
+        database.exec("INSERT OR REPLACE INTO saved_accounts VALUES(?,?)",[key,std.json.encode(user)])?
+    }
+    database.commit()?
+}
+
+priv fn saved_copy(key: str) -> shared.Replica needs { database.Native } fails { std.sys.IoError } {
+    database.decode<shared.Replica>(database.one("SELECT snapshot FROM copies WHERE key=?",[key.clone()])?)?
+}
+
+priv fn choices(mut s: State, catalog: shared.Catalog, online: bool) needs { database.Native, std.sys.Fs, std.sys.Env } fails { std.sys.IoError } {
+    local_schema(s.local.root)?
+    defer database.Native.close()
+    let profile = profile_key(s)
+    let unrestricted = s.local.owner.is_empty() && (std.sys.Env.var("FAMILY_PERMISSIONS") ?? "").is_empty()
+    s.picker.can_publish = unrestricted
+    let items: Vec<Choice> = []
+    for r in catalog.trees {
+        let row = Choice { remote: r.clone() }
+        row.key = database.one("SELECT key FROM copies WHERE profile=? AND remote=?",[profile.clone(),r.id.clone()])?
+        if !row.key.is_empty() {
+            row.saved = true
+            row.selected = true
+            row.local = database.one("SELECT coalesce(linked,'') FROM copies WHERE key=?",[row.key.clone()])?
+            row.link = !row.local.is_empty()
+            row.media = database.one("SELECT media FROM copies WHERE key=?",[row.key.clone()])? == "1"
+        } else if !r.digest.is_empty() && r.role == "owner" && unrestricted {
+            row.local = database.one("SELECT id FROM trees WHERE owner=? AND digest=? AND id NOT IN (SELECT linked FROM copies WHERE linked IS NOT NULL)",[s.local.owner.clone(),r.digest.clone()])?
+        }
+        if unrestricted || !row.link { items.push(move row) }
+    }
+    let locals: Vec<LocalItem> = []
+    let archives: Set<str> = Set.new()
+    for digest in catalog.archived_digests { let _ = archives.insert(digest.clone()) }
+    let matches: Set<str> = Set.new()
+    let separate: Set<str> = Set.new()
+    for item in items {
+        if !item.local.is_empty() { let _ = matches.insert(item.local.clone()) }
+        if item.saved && !item.link && !item.remote.digest.is_empty() { let _ = separate.insert(item.remote.digest.clone()) }
+    }
+    let query = "SELECT json_object('id',id,'title',title,'digest',digest,'linked',json(iif(EXISTS(SELECT 1 FROM copies WHERE linked=trees.id),'true','false'))) FROM trees WHERE owner=? ORDER BY id=? DESC,rowid"
+    for row in database.rows(query,[s.local.owner.clone(),s.local.id.clone()])? {
+        let item = database.decode<LocalItem>(row)?
+        item.archived = archives.contains(item.digest)
+        item.matching = matches.contains(item.id)
+        item.separate = separate.contains(item.digest)
+        locals.push(move item)
+    }
+    database.commit()?
+    s.picker.locals = move locals
+    s.picker.choices = move items
+    s.picker.online = online
+}
+
+priv struct CopyData {
+    tree: shared.Tree
+    local: Local
+}
+
+priv fn read_copy(s: State, key: str) -> CopyData needs { database.Native, std.sys.Fs, std.sys.Env } fails { std.sys.IoError } {
+    local_schema(s.local.root)?
+    defer database.Native.close()
+    let profile = profile_key(s)
+    if key.is_empty() || database.one("SELECT key FROM copies WHERE profile=? AND key=?",[profile,key.clone()])? != key { fail database.error() }
+    let replica = saved_copy(key)?
+    let local = Local { root: s.local.root.clone(), owner: s.local.owner.clone(), copy: key.clone(), remote: replica.id.clone(), title: database.one("SELECT title FROM copies WHERE key=?",[key.clone()])? }
+    local.generation = database.one("SELECT generation FROM copies WHERE key=?",[key.clone()])?
+    local.id = database.one("SELECT coalesce(linked,'') FROM copies WHERE key=?",[key.clone()])?
+    if !local.id.is_empty() {
+        local.digest = database.one("SELECT digest FROM trees WHERE id=?",[local.id.clone()])?
+        let imported = database.load(local.id,true)?
+        if imported.bundled { local_archive_files(mut replica.tree,imported) }
+        local_access(mut imported,local.owner,local.digest)
+        if imported.people.len() != replica.tree.people.len() { fail database.error() }
+        for i in 0..imported.people.len() {
+            let p = imported.people[i]
+            if p.id != replica.tree.people[i].id { fail database.error() }
+            let refs = replica.tree.people[i].media.clone()
+            replica.tree.people[i] = p.clone()
+            replica.tree.people[i].media = move refs
+        }
+        local.pending = std.num.parse_u64(database.one("SELECT count(*) FROM pending JOIN changes USING(operation) WHERE tree=?",[local.id.clone()])?) ?? 0
+    } else {
+        for row in database.rows("SELECT patch FROM drafts WHERE key=?",[key.clone()])? {
+            let patch = database.decode<shared.Patch>(row)?
+            for i in 0..replica.tree.people.len() {
+                if replica.tree.people[i].id == patch.id {
+                    if !shared.update_details(mut replica.tree,i,patch.details).is_empty() { fail database.error() }
+                    local.pending += 1
+                    break
+                }
+            }
+        }
+    }
+    overlay(mut replica.tree,mut local)?
+    database.commit()?
+    CopyData { tree: move replica.tree, local: move local }
+}
+
+priv fn open_copy(s: State, key: str) -> State needs { database.Native, std.sys.Fs, std.sys.Env } fails { std.sys.IoError } {
+    let copy = read_copy(s,key)?
+    let result = initial(move copy.tree)
+    result.local = move copy.local
+    result
+}
+
+priv fn save_draft(mut s: State) -> str needs { database.Native, std.sys.Random, std.sys.Clock } fails { std.sys.IoError } {
+    let key = s.local.copy.clone()
+    let i = s.focus
+    let replica = saved_copy(key)?
+    if database.one("SELECT generation FROM copies WHERE key=?",[key.clone()])? != s.local.generation { return "Reopen this tree before editing." }
+    let patch = shared.Patch { id: s.tree.people[i].id.clone(), base: shared.details(replica.tree.people[i]), details: s.draft.clone() }
+    let error = shared.update_details(mut replica.tree,i,s.draft)
+    if !error.is_empty() { return error }
+    patch.details = shared.details(replica.tree.people[i])
+    database.exec("INSERT OR REPLACE INTO drafts VALUES(?,?,?,?)",[key.clone(),patch.id.clone(),database.uuid()?,std.json.encode(patch)])?
+    database.exec("UPDATE copies SET generation=generation+1 WHERE key=?",[key.clone()])?
+    let generation = database.one("SELECT generation FROM copies WHERE key=?",[key.clone()])?
+    let count = std.num.parse_u64(database.one("SELECT count(*) FROM drafts WHERE key=?",[key.clone()])?) ?? 0
+    count += std.num.parse_u64(database.one("SELECT count(*) FROM uploads WHERE scope=? AND pending=1",[key.clone()])?) ?? 0
+    database.commit()?
+    s.local.generation = move generation
+    s.local.pending = count
+    let refs = s.tree.people[i].media.clone()
+    s.tree.people[i] = replica.tree.people[i].clone()
+    s.tree.people[i].media = move refs
+    ""
+}
+
+priv fn prepare_pull(mut row: Choice, user: str) -> shared.Pull needs { database.Native } fails { std.sys.IoError } {
+    let input = shared.Pull { account: user.clone(), id: row.remote.id.clone(), media: row.media, separate: true }
+    if row.saved {
+        row.generation = database.one("SELECT generation FROM copies WHERE key=?",[row.key.clone()])?
+        if row.generation.is_empty() { fail database.error() }
+    }
+    if row.link {
+        let id = row.local.clone()
+        if row.remote.role != "owner" || row.remote.digest.is_empty() || database.one("SELECT digest FROM trees WHERE id=?",[id.clone()])? != row.remote.digest { fail database.error() }
+        let base = if row.saved { saved_copy(row.key)?.tree.clone() } else { shared.import_bytes(database.original_bytes(id)?) }
+        let local = database.load(id,false)?
+        if local.people.len() != base.people.len() { fail database.error() }
+        row.revision = database.info(id)?.revision
+        for i in 0..local.people.len() {
+            if local.people[i].id != base.people[i].id { fail database.error() }
+            let before = shared.details(base.people[i])
+            let after = shared.details(local.people[i])
+            if std.json.encode(before) != std.json.encode(after) {
+                input.edits.push(shared.Patch { id: local.people[i].id.clone(), base: move before, details: move after })
+            }
+        }
+    } else if row.saved {
+        for patch in database.rows("SELECT patch FROM drafts WHERE key=?",[row.key.clone()])? {
+            input.edits.push(database.decode<shared.Patch>(patch)?)
+        }
+    }
+    let scope = if row.link { row.local.clone() } else { row.key.clone() }
+    row.uploading = database.one("SELECT hash FROM uploads WHERE scope=? AND pending=1 ORDER BY rowid LIMIT 1",[scope.clone()])?
+    if !row.uploading.is_empty() {
+        input.uploads.push(database.decode<shared.Upload>(database.one("SELECT payload FROM uploads WHERE scope=? AND hash=?",[scope,row.uploading.clone()])?)?)
+    }
+    input
+}
+
+priv fn apply_pull(mut row: Choice, replica: shared.Replica, profile: str) needs { database.Native, std.sys.Random, std.sys.Clock } fails { std.sys.IoError } {
+    if replica.id != row.remote.id || replica.tree.people.is_empty() || !replica.tree.bundled { fail database.error() }
+    if row.saved && database.one("SELECT generation FROM copies WHERE key=? AND profile=?",[row.key.clone(),profile.clone()])? != row.generation { fail database.error() }
+    if row.link {
+        if replica.role != "owner" { fail database.error() }
+        let local = database.load(row.local,false)?
+        let revision = database.info(row.local)?.revision
+        if revision != row.revision || local.people.len() != replica.tree.people.len() { fail database.error() }
+        for i in 0..local.people.len() {
+            if local.people[i].id != replica.tree.people[i].id { fail database.error() }
+            let d = shared.details(replica.tree.people[i])
+            if std.json.encode(shared.details(local.people[i])) == std.json.encode(d) { continue }
+            local.people[i].editable = true
+            if !shared.update_details(mut local,i,d).is_empty() { fail database.error() }
+            let _ = database.record(row.local,mut local.people[i],"server",revision,false,true)?
+            revision += 1
+        }
+        database.exec("DELETE FROM pending WHERE operation IN (SELECT operation FROM changes WHERE tree=?)",[row.local.clone()])?
+    }
+    if !row.uploading.is_empty() {
+        let acknowledged = false
+        for obj in replica.tree.objects {
+            for file in obj.files { if file.attachment == row.uploading { acknowledged = true } }
+        }
+        if !acknowledged { fail database.error() }
+        let scope = if row.link { row.local.clone() } else { row.key.clone() }
+        database.exec("UPDATE uploads SET pending=0 WHERE scope=? AND hash=?",[scope,row.uploading.clone()])?
+    }
+    let key = if row.saved { row.key.clone() } else { database.uuid()? }
+    let media = if row.media { "1" } else { "0" }
+    if row.saved {
+        database.exec("UPDATE copies SET title=?,media=?,snapshot=?,generation=generation+1 WHERE key=?",[row.remote.title.clone(),media,std.json.encode(replica),key.clone()])?
+        database.exec("DELETE FROM drafts WHERE key=?",[key.clone()])?
+    } else {
+        let linked = if row.link { row.local.clone() } else { "" }
+        database.exec("INSERT INTO copies(key,profile,remote,title,linked,media,snapshot) VALUES(?,?,?,?,nullif(?,''),?,?)",[key.clone(),profile.clone(),replica.id.clone(),row.remote.title.clone(),linked,media,std.json.encode(replica)])?
+    }
+    database.commit()?
+    row.key = move key
+    row.saved = true
+}

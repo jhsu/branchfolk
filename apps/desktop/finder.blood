@@ -1,0 +1,112 @@
+namespace desktop
+
+priv struct Finder {
+    open: bool = false
+    query: str = ""
+    results: Vec<u64> = []
+    cursor: u64 = 0
+}
+
+@derive(Copy)
+priv struct Candidate { id: u64, score: u64 }
+
+// Same ranking as the browser: exact, prefix, word, substring, metadata,
+// then ordered characters with a penalty for gaps within a word.
+priv fn rank_person(p: shared.Person, query: str) -> Option<u64> {
+    if query.is_empty() { return .Some(0) }
+    let best = rank_name(std.text.lower(p.name), query)
+    for alias in p.aliases {
+        if rank_name(std.text.lower(alias), query) is .Some(rank) {
+            best = .Some(std.num.min(best ?? rank, rank))
+        }
+    }
+    if (best ?? 5) > 4 && (std.text.lower(p.id).contains(query) || std.text.lower(p.birth).contains(query)) { return .Some(4) }
+    best
+}
+
+priv fn rank_name(name: str, query: str) -> Option<u64> {
+    if name == query { return .Some(0) }
+    if name.starts_with(query) { return .Some(1) }
+    if name.contains(" $query") { return .Some(2) }
+    if name.contains(query) { return .Some(3) }
+    let offset: u64 = 0
+    let score: u64 = 5
+    for ch in query.chars() {
+        let start = offset
+        loop {
+            if offset == name.len() { return .None }
+            let letter = std.text.decode_char(name, offset)
+            if letter.c == ch {
+                if offset != start && name.byte(offset - 1) != ' ' { score += 10 + offset - start }
+                offset += letter.len
+                break
+            }
+            offset += letter.len
+        }
+    }
+    .Some(score)
+}
+
+priv fn search_names(mut f: Finder, tree: shared.Tree, move value: str) {
+    f.query = move value
+    f.cursor = 0
+    f.results.clear()
+    let query = std.text.lower(f.query.trim())
+    let ranked: Vec<Candidate> = []
+    for id in 0..tree.people.len() {
+        if query.is_empty() { f.results.push(id) }
+        else if rank_person(tree.people[id], query) is .Some(score) {
+            ranked.push(Candidate { id: id, score: score })
+        }
+    }
+    ranked.sort_by { (a: Candidate, b: Candidate) -> Ordering =>
+        if a.score < b.score { return .Less }
+        if a.score > b.score { return .Greater }
+        if a.id < b.id { return .Less }
+        if a.id > b.id { return .Greater }
+        .Equal
+    }
+    for item in ranked { f.results.push(item.id) }
+}
+
+priv fn advance(mut f: Finder, forward: bool) {
+    let count = f.results.len()
+    if count == 0 { return }
+    if forward { f.cursor = (f.cursor + 1) % count }
+    else if f.cursor == 0 { f.cursor = count - 1 }
+    else { f.cursor -= 1 }
+}
+
+priv fn command_bar(s: State, mut v: ui.View<Msg>) {
+    let shade = v.style(ui.Style { overlay: true, blocks_input: true, bg: .Some(ui.Color.from_rgb(0x020c0a, 0.58)) })
+    let panel = v.style(ui.Style { radius: 16.0, bg: .Some(ui.Color.from_rgb(0x1d2c2b, 1.0)), border_w: 1.0, border: .Some(ui.Color.from_rgb(0x48625b, 1.0)) })
+    let muted = v.style(ui.Style { color: .Some(ui.Color.from_rgb(0xabc5ba, 1.0)) })
+    let rows: u64 = if v.height() < 490.0 { 3 } else { 6 }
+    v.col("shade", ui.Box { h: .Fill, align: .Center, justify: .Center, style: shade, pad: ui.Insets.all(16.0) }) { mut v =>
+        v.key(.Escape, ui.Mods {}, .Dismiss)
+        v.col("command", ui.Box { max_w: 490.0, pad: ui.Insets.all(18.0), gap: 10.0, style: panel }) { mut v =>
+            v.row("heading", ui.Box { align: .Center }) { mut v =>
+                v.text("title", "Find person", v.style(ui.Style { font: ui.Font { face: ui.FACE_SEMIBOLD, size_pt: 17.0 } }))
+                v.space()
+                v.button("dismiss", "Esc", .Dismiss)
+            }
+            v.field("input", "Name or initials", s.finder.query, ui.FieldSpec { h: .Fixed(40.0) }) { move value => .Filter(move value) }
+            v.on_key(.Down, ui.Mods {}, .Next)
+            v.on_key(.Up, ui.Mods {}, .Previous)
+            v.on_key(.Enter, ui.Mods {}, .Choose)
+            let total = s.finder.results.len()
+            if total == 0 { v.text("none", "No matching people", muted) }
+            let start = s.finder.cursor / rows * rows
+            for i in start..std.num.min(start + rows, total) {
+                let id = s.finder.results[i]
+                let .Some(p) = s.tree.people.get_view(id) else { continue }
+                let color: u32 = if i == s.finder.cursor { 0x286b54 } else { 0x253a36 }
+                let label = if p.birth.is_empty() { "${p.name}   ·   ${p.id}" } else { "${p.name}   ·   ${p.birth}   ·   ${p.id}" }
+                v.button_box("match$id", label, .Fill, .Fixed(38.0), v.style(ui.Style {
+                    radius: 7.0, bg: .Some(ui.Color.from_rgb(color, 1.0)), hover_bg: .Some(ui.Color.from_rgb(0x38735e, 1.0))
+                }), .Focus(id))
+            }
+            v.text("help", "$total results       ↑ ↓  Navigate       ↵  Jump to person", muted)
+        }
+    }
+}

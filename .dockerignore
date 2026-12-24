@@ -1,0 +1,15 @@
+**
+!workspace.blood
+!package.lock
+!apps/
+!apps/server/
+!apps/server/*.blood
+!apps/server/*.c
+!apps/desktop/
+!apps/desktop/*.blood
+!apps/desktop/*.c
+!database/
+!database/*.blood
+!database/*.c
+!shared/
+!shared/*.blood

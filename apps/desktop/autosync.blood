@@ -1,0 +1,138 @@
+namespace desktop
+
+// One timer per window. The saved profile includes the server, account and
+// local identity. A matching file alone never authorizes a transfer.
+priv struct AutoSync {
+    scheduled: bool = false
+    cursor: str = ""
+    active: Option<Choice> = .None
+    paused: Set<str> = Set.new()
+    notice: str = ""
+}
+
+priv fn schedule_sync(mut s: State, mut cmds: ui.Cmds<Msg>) {
+    if s.auto_sync.scheduled || s.connection.user.is_empty() { return }
+    s.auto_sync.scheduled = true
+    cmds.after(std.time.millis(30000),.AutoSync)
+}
+
+priv fn pending_copy(s: State, unrestricted: bool) -> Option<Choice> needs { database.Native } fails { std.sys.IoError } {
+    let query = "SELECT c.key FROM copies c WHERE c.profile=? AND ("
+    query.push("((c.linked IS NULL OR ?='yes') AND EXISTS(SELECT 1 FROM uploads WHERE scope=coalesce(c.linked,c.key) AND pending=1)) OR ")
+    query.push("(c.linked IS NULL AND EXISTS(SELECT 1 FROM drafts WHERE key=c.key)) OR ")
+    query.push("(?='yes' AND c.linked IN (SELECT tree FROM changes JOIN pending USING(operation)))) ")
+    query.push("ORDER BY c.key<=?,c.key")
+    let keys = database.rows(query,[profile_key(s),if unrestricted { "yes" } else { "no" },if unrestricted { "yes" } else { "no" },s.auto_sync.cursor.clone()])?
+    for key in keys {
+        if s.auto_sync.paused.contains(key) { continue }
+        let metadata = database.one("SELECT json_object('id',remote,'title',c.title,'role',json_extract(snapshot,'$.role'),'count',0,'digest',coalesce(t.digest,'')) FROM copies c LEFT JOIN trees t ON c.linked=t.id WHERE c.key=?",[key.clone()])?
+        let remote = database.decode<shared.Remote>(metadata)?
+        let local = database.one("SELECT coalesce(linked,'') FROM copies WHERE key=?",[key.clone()])?
+        let media = database.one("SELECT media FROM copies WHERE key=?",[key.clone()])? == "1"
+        return .Some(Choice { remote: move remote, key: key.clone(), saved: true, media: media, link: !local.is_empty(), local: move local })
+    }
+    .None
+}
+
+priv fn auto_error(mut s: State, code: i32) {
+    s.picker.busy = false
+    let permanent = code == -409 || code == -403 || code == -410 || code == -422 || code == -413 || code == -401 || code == -2
+    if permanent && s.auto_sync.active is .Some(row) {
+        let _ = s.auto_sync.paused.insert(row.key.clone())
+    }
+    s.auto_sync.active = .None
+    s.auto_sync.notice = match code {
+        -409 => "Profile conflict · Review in Trees"
+        -410 => "Tree archived · Sync paused"
+        -401 => "Sync paused · Reconnect account"
+        -2 => "Sync paused · Reconnect account"
+        -403 => "Sync paused · Check tree access"
+        -422 => "Sync paused · Check edits"
+        -413 => "Sync paused · Upload too large"
+        _ => "Sync delayed · Will retry"
+    }
+}
+
+priv fn auto_tick(mut s: State, mut cmds: ui.Cmds<Msg>) needs { database.Native, Device, std.sys.Fs, std.sys.Env } fails { std.sys.IoError } {
+    s.auto_sync.scheduled = false
+    if s.connection.user.is_empty() || !valid_origin(s.connection.server) || s.picker.open || s.picker.busy || s.editing { return }
+    let unrestricted = s.local.owner.is_empty() && (std.sys.Env.var("FAMILY_PERMISSIONS") ?? "").is_empty()
+    database.begin(s.local.root)?
+    defer database.Native.close()
+    let .Some(row) = pending_copy(s,unrestricted)? else {
+        if s.auto_sync.paused.is_empty() { s.auto_sync.notice = "" }
+        return
+    }
+    s.auto_sync.cursor = row.key.clone()
+    let pull = prepare_pull(mut row,s.connection.user)?
+    s.auto_sync.active = .Some(move row)
+    send_transfer(mut s,1,"",std.json.encode(pull),mut cmds)
+}
+
+priv fn auto_apply(mut s: State, mut row: Choice, replica: shared.Replica) needs { database.Native, std.sys.Fs, std.sys.Random, std.sys.Clock, std.sys.Env } fails { std.sys.IoError } {
+    let current = row.key == s.local.copy || (row.link && row.local == s.local.id)
+    // An editor can open while the request is in flight. Never replace
+    // its draft or silently change the record being edited underneath it.
+    if current && s.editing {
+        if s.focus >= replica.tree.people.len() || replica.tree.people[s.focus].id != s.tree.people[s.focus].id ||
+            !replica.tree.people[s.focus].editable || s.tree.people.len() != replica.tree.people.len() ||
+            std.json.encode(shared.details(s.tree.people[s.focus])) != std.json.encode(shared.details(replica.tree.people[s.focus])) { fail database.error() }
+    }
+    if current && s.editing && !row.link {
+        for i in 0..s.tree.people.len() {
+            if replica.tree.people[i].uid != s.tree.people[i].uid { fail database.error() }
+        }
+    }
+    let profile = profile_key(s)
+    database.begin(s.local.root)?
+    {
+        defer database.Native.close()
+        // A save in another window or during the request invalidates this
+        // response. apply_pull checks both generation and local revision.
+        apply_pull(mut row,replica,profile)?
+    }
+    if current && s.local.copy.is_empty() {
+        // An original opened directly still uses its local attachment folder.
+        database.begin(s.local.root)?
+        defer database.Native.close()
+        let original = database.load(s.local.id,true)?
+        local_access(mut original,s.local.owner,s.local.digest)
+        s.tree = move original
+        s.local.pending = std.num.parse_u64(database.one("SELECT count(*) FROM pending JOIN changes USING(operation) WHERE tree=?",[s.local.id.clone()])?) ?? 0
+        overlay(mut s.tree,mut s.local)?
+    } else if current {
+        let fresh = read_copy(s,row.key)?
+        // Permission changes can change the dense indices of a shared tree.
+        // Reuse the canvas only if the identity at every position is stable.
+        let stable = fresh.tree.people.len() == s.tree.people.len()
+        if stable {
+            for i in 0..s.tree.people.len() {
+                if fresh.tree.people[i].uid != s.tree.people[i].uid { stable = false; break }
+            }
+        }
+        if !stable {
+            let state = initial(move fresh.tree)
+            state.local = move fresh.local
+            replace_tree(mut s,move state)
+        }
+        else {
+            for key in s.gallery.cache.keys_view() {
+                if photo_at(s.gallery,key) is .Some(photo) { s.release.push(photo.image) }
+            }
+            s.gallery.cache.clear()
+            s.tree = move fresh.tree
+            s.local = move fresh.local
+            s.gallery.dirty = true
+        }
+    }
+    if current {
+        let query = s.query.clone()
+        filter_directory(mut s,move query)
+        if s.finder.open {
+            let text = s.finder.query.clone()
+            search_names(mut s.finder,s.tree,move text)
+        }
+    }
+    if s.connection.offline { s.connection.offline = false; s.connection.notice = "" }
+    if s.auto_sync.paused.is_empty() { s.auto_sync.notice = "" }
+}

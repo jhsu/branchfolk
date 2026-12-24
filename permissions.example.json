@@ -1,0 +1,34 @@
+[
+  {
+    "id": "owner",
+    "role": "admin",
+    "tree": "",
+    "people": [],
+    "branches": []
+  },
+  {
+    "id": "branch",
+    "role": "editor",
+    "tree": "1f6a7c003b5f83d18ca01f61dd5e232f5e6b61076d6ccbf393e2352c6d158f39",
+    "people": [],
+    "branches": [
+      "@I2@"
+    ]
+  },
+  {
+    "id": "individual",
+    "role": "editor",
+    "tree": "1f6a7c003b5f83d18ca01f61dd5e232f5e6b61076d6ccbf393e2352c6d158f39",
+    "people": [
+      "@I2@"
+    ],
+    "branches": []
+  },
+  {
+    "id": "guest",
+    "role": "viewer",
+    "tree": "",
+    "people": [],
+    "branches": []
+  }
+]

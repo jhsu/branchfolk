@@ -1,0 +1,48 @@
+namespace shared
+
+// Follow one recorded parent at each generation, never a genetic result.
+pub struct Lineage {
+    pub ancestors: Vec<u64> = []
+    pub descendants: Vec<u64> = []
+    pub cycle: bool = false
+}
+
+pub fn paternal_line(tree: Tree, root: u64) -> Lineage {
+    direct_line(tree,root,false)
+}
+
+pub fn maternal_line(tree: Tree, root: u64) -> Lineage {
+    direct_line(tree,root,true)
+}
+
+pub fn line_parent(p: Person, maternal: bool) -> Option<u64> {
+    if maternal { p.maternal.get_cloned(0) } else { p.paternal.get_cloned(0) }
+}
+
+priv fn direct_line(tree: Tree, root: u64, maternal: bool) -> Lineage {
+    let result = Lineage {}
+    let seen = Vec.filled(tree.people.len(),false)
+    seen[root] = true
+    let cursor = root
+    while line_parent(tree.people[cursor],maternal) is .Some(next) {
+        if seen[next] { result.cycle = true; break }
+        seen[next] = true
+        result.ancestors.push(next)
+        cursor = next
+    }
+    // Each edge qualifies by the parent role. A child can end the line regardless of sex.
+    let queue: Vec<u64> = [root]
+    let index: u64 = 0
+    while index < queue.len() {
+        let id = queue[index]
+        index += 1
+        for child in tree.people[id].children {
+            let p = tree.people[child]
+            if line_parent(p,maternal) != .Some(id) || seen[child] { continue }
+            seen[child] = true
+            queue.push(child)
+            result.descendants.push(child)
+        }
+    }
+    result
+}

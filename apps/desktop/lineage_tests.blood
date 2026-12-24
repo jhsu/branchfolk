@@ -1,0 +1,29 @@
+namespace desktop
+
+test "tracing from another card restores the original layout and keeps the selection" {
+    let tree = shared.Tree { people: [
+        shared.Person { id: "child", parents: [1,2], maternal: [2], paternal: [1], sex: "M" },
+        shared.Person { id: "father", children: [0], sex: "M" },
+        shared.Person { id: "mother", children: [0], sex: "F" }
+    ] }
+    let s = initial(move tree)
+    s.graph.nodes[0].x = 17.0
+    toggle_line(mut s)
+    assert s.graph.ids.len() == 3 && s.graph.nodes[0].x == 17.0
+    assert s.generations.contains(1) && !s.generations.contains(2)
+    toggle_others(mut s)
+    assert s.graph.ids.len() == 2 && !s.graph.nodes[2].placed
+    choose_line(mut s,true)
+    assert s.graph.nodes[2].placed && !s.graph.nodes[1].placed && s.generations.lookup(2) == .Some(1)
+    choose_line(mut s,false)
+    select_person(mut s,1,true,true)
+    assert s.line.descendants.len() == 1 && s.graph.nodes[0].level == -1
+    toggle_others(mut s)
+    assert s.generations.contains(0) && s.graph.nodes[2].placed
+    let cmds = ui.Cmds.new<Msg>()
+    update(mut s,.Visibility,mut cmds)
+    assert !s.graph.nodes[2].placed
+    update(mut s,.Line,mut cmds)
+    assert s.generations.is_empty()
+    assert s.focus == 1 && s.graph.ids.len() == 3 && s.graph.nodes[0].x == 17.0
+}

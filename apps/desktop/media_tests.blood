@@ -1,0 +1,35 @@
+namespace desktop
+
+test "local multimedia requires a safe, existing regular file" {
+    provide { std.sys.MemFs, std.sys.Process.Test } {
+        let t = shared.parse("0 HEAD\n1 GEDC\n2 VERS 7.0\n0 @i@ INDI\n1 OBJE @m@\n0 @m@ OBJE\n1 FILE clip.wav\n1 FILE ../unsafe.jpg\n1 FILE run.command\n0 TRLR")
+        assert !open_media(t, "/", 0, 0).is_empty()
+        std.sys.Fs.write("/clip.wav", b"test")?
+        assert open_media(t, "/", 0, 0).is_empty()
+        assert !open_media(t, "/", 0, 1).is_empty()
+        assert !open_media(t, "/", 0, 2).is_empty()
+    }
+}
+
+test "archive media uses generated filenames and never falls back to disk" {
+    provide { std.sys.MemFs, std.sys.Process.Test } {
+        let t = shared.parse("0 HEAD\n1 GEDC\n2 VERS 7.0\n0 @i@ INDI\n1 OBJE @m@\n0 @m@ OBJE\n1 FILE family/photo.jpg\n1 FILE secret.txt\n0 TRLR")
+        t.bundled = true
+        t.objects[0].files[0].content = "dGVzdA=="
+        std.sys.Fs.write("/secret.txt", b"secret")?
+        assert !open_media(t, "/", 0, 1).is_empty()
+        assert open_media(t, "/", 0, 0).is_empty()
+        assert std.sys.Fs.read_text("/media-0-0.jpg")? == "test"
+    }
+}
+
+test "only direct photos become portraits while events stay in the gallery" {
+    let s = initial(shared.parse("0 HEAD\n1 GEDC\n2 VERS 7.0\n0 @i@ INDI\n1 BIRT\n2 OBJE @e@\n1 OBJE @p@\n0 @e@ OBJE\n1 FILE group.jpg\n0 @p@ OBJE\n1 FILE clip.wav\n1 FILE face.jpg\n0 TRLR"))
+    let wanted: Vec<PhotoKey> = []
+    collect_photos(s, 0, false, mut wanted)
+    assert wanted.len() == 1
+    assert wanted[0].object == 1 && wanted[0].file == 1
+    collect_photos(s, 0, true, mut wanted)
+    assert wanted.len() == 2
+    assert wanted[1].object == 0
+}

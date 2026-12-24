@@ -1,0 +1,76 @@
+namespace shared
+
+@derive(std.Json)
+priv struct Account {
+    id: str
+    role: str
+    tree: str
+    people: Vec<str>
+    branches: Vec<str>
+}
+
+// Resolve trusted local policy once per immutable import. Never read roles
+// or grants from the GEDCOM, archive, or browser request.
+pub fn authorize(mut tree: Tree, source: [u8], actor: str, policy: str) {
+    authorize_digest(mut tree,std.enc.hex_str(std.crypto.sha256(source)),actor,policy)
+}
+
+pub fn authorize_digest(mut tree: Tree, hash: str, actor: str, policy: str) {
+    tree.admin = false
+    tree.actor = if actor.is_empty() { "Viewer" } else { actor.clone() }
+    for p in mut tree.people { p.editable = false }
+    if actor.trim().is_empty() || policy.is_empty() || !tree.error.is_empty() { return }
+    let accounts = std.json.decode<Vec<Account>>(policy) ?? []
+    let selected: Option<u64> = .None
+    for i in 0..accounts.len() {
+        if accounts[i].id == actor {
+            if selected.is_some() { return }
+            selected = .Some(i)
+        }
+    }
+    let .Some(index) = selected else { return }
+    let .Some(user) = accounts.get_view(index) else { return }
+    if user.role == "admin" {
+        tree.admin = true
+        for p in mut tree.people { p.editable = true }
+        return
+    }
+    if user.role != "editor" || user.tree != hash { return }
+
+    let pending: Vec<u64> = []
+    for i in 0..tree.people.len() {
+        if user.branches.contains(tree.people[i].id) { pending.push(i) }
+    }
+    // Direct grants go last: a directly granted child must not stop traversal.
+    let cursor: u64 = 0
+    while cursor < pending.len() {
+        let id = pending[cursor]
+        cursor += 1
+        if tree.people[id].editable { continue }
+        tree.people[id].editable = true
+        for child in tree.people[id].children { pending.push(child) }
+    }
+    for p in mut tree.people {
+        if user.people.contains(p.id) { p.editable = true }
+    }
+}
+
+pub fn rename(mut tree: Tree, index: u64, name: str) -> bool {
+    if index >= tree.people.len() || !tree.people[index].editable { return false }
+    let value = name.trim()
+    if value.is_empty() || value.len() > 200 { return false }
+    for c in value.chars() {
+        if c < 32 || c == 127 { return false }
+    }
+    tree.people[index].name = value.clone()
+    true
+}
+
+pub fn open_tree(source: [u8]) -> Tree needs { std.sys.Env, std.sys.Fs } {
+    let tree = import_bytes(source)
+    let file = std.sys.Env.var("FAMILY_PERMISSIONS") ?? ""
+    let actor = std.sys.Env.var("FAMILY_USER") ?? ""
+    let policy = if file.is_empty() { "" } else { std.sys.Fs.read_text(file) ?? "" }
+    authorize(mut tree, source, actor, policy)
+    tree
+}

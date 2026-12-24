@@ -1,0 +1,60 @@
+namespace shared
+
+test "paternal ancestors and descendants include every child of a traced father" {
+    let t = fixture("0 @p@ INDI\n1 SEX M\n1 FAMC @up@\n0 @g@ INDI\n0 @s@ INDI\n1 SEX M\n0 @d@ INDI\n1 SEX F\n0 @k@ INDI\n1 SEX M\n0 @u@ INDI\n0 @up@ FAM\n1 HUSB @g@\n0 @f@ FAM\n1 HUSB @p@\n1 CHIL @s@\n1 CHIL @d@\n1 CHIL @u@\n0 @a@ FAM\n1 HUSB @s@\n1 CHIL @k@")
+    assert t.people[1].role_only
+    let line = paternal_line(t,0)
+    assert line.ancestors.len() == 1 && line.ancestors[0] == 1
+    assert line.descendants.len() == 4
+    assert line.descendants[0] == 2 && line.descendants[1] == 3
+    assert line.descendants[2] == 5 && line.descendants[3] == 4
+    assert paternal_line(t,3).ancestors.len() == 2
+    assert paternal_line(t,4).ancestors.len() == 3
+}
+
+test "nonbirth and disputed links remain in the full tree only" {
+    for tag in ["PEDI ADOPTED","PEDI FOSTER","PEDI SEALING","STAT DISPROVEN","STAT CHALLENGED"] {
+        let t = fixture("0 @a@ INDI\n1 FAMC @f@\n2 $tag\n0 @b@ INDI\n1 SEX M\n0 @f@ FAM\n1 HUSB @b@\n1 CHIL @a@")
+        assert t.people[0].parents.len() == 1
+        assert t.people[0].paternal.is_empty()
+    }
+    let adopted = fixture("0 @a@ INDI\n1 ADOP Y\n2 FAMC @f@\n0 @b@ INDI\n1 SEX M\n0 @f@ FAM\n1 HUSB @b@\n1 CHIL @a@")
+    assert adopted.people[0].paternal.is_empty()
+}
+
+test "ambiguous fathers, cycles and conflicting sex records never guess" {
+    let t = fixture("0 @a@ INDI\n0 @b@ INDI\n1 SEX M\n0 @c@ INDI\n1 SEX M\n0 @f@ FAM\n1 HUSB @b@\n1 WIFE @c@\n1 CHIL @a@")
+    assert t.people[0].paternal.is_empty()
+    let cycle = fixture("0 @a@ INDI\n1 SEX M\n0 @b@ INDI\n1 SEX M\n0 @f@ FAM\n1 HUSB @b@\n1 CHIL @a@\n0 @g@ FAM\n1 HUSB @a@\n1 CHIL @b@")
+    let line = paternal_line(cycle,0)
+    assert line.cycle && line.ancestors.len() == 1 && line.descendants.is_empty()
+    let female = fixture("0 @a@ INDI\n0 @b@ INDI\n1 SEX F\n0 @f@ FAM\n1 HUSB @b@\n1 CHIL @a@")
+    assert female.people[0].paternal.is_empty()
+}
+
+test "maternal ancestors and descendants include every child of a traced mother" {
+    let t = fixture("0 @m@ INDI\n1 SEX F\n0 @g@ INDI\n0 @s@ INDI\n1 SEX M\n0 @d@ INDI\n1 SEX F\n0 @k@ INDI\n1 SEX F\n0 @u@ INDI\n0 @up@ FAM\n1 WIFE @g@\n1 CHIL @m@\n0 @f@ FAM\n1 WIFE @m@\n1 CHIL @s@\n1 CHIL @d@\n1 CHIL @u@\n0 @a@ FAM\n1 WIFE @d@\n1 CHIL @k@")
+    assert t.people[1].role_only && !t.people[0].role_only
+    assert maternal_line(t,2).ancestors.len() == 2
+    let line = maternal_line(t,0)
+    assert line.descendants.len() == 4
+    assert line.descendants[0] == 2 && line.descendants[1] == 3
+    assert line.descendants[2] == 5 && line.descendants[3] == 4
+}
+
+test "maternal lines stop at ambiguous, adopted or conflicting records" {
+    let t = fixture("0 @a@ INDI\n0 @b@ INDI\n1 SEX F\n0 @c@ INDI\n1 SEX F\n0 @f@ FAM\n1 HUSB @b@\n1 WIFE @c@\n1 CHIL @a@")
+    assert t.people[0].maternal.is_empty()
+    let adopted = fixture("0 @a@ INDI\n1 FAMC @f@\n2 PEDI ADOPTED\n0 @b@ INDI\n0 @f@ FAM\n1 WIFE @b@\n1 CHIL @a@")
+    assert adopted.people[0].maternal.is_empty()
+    let conflict = fixture("0 @a@ INDI\n0 @b@ INDI\n1 SEX F\n1 SEX M\n0 @f@ FAM\n1 WIFE @b@\n1 CHIL @a@")
+    assert conflict.people[0].maternal.is_empty()
+}
+
+test "missing sex records allow both directions without crossing parent roles" {
+    let t = fixture("0 @a@ INDI\n0 @b@ INDI\n0 @c@ INDI\n0 @d@ INDI\n0 @e@ INDI\n0 @f@ FAM\n1 HUSB @a@\n1 CHIL @b@\n0 @g@ FAM\n1 HUSB @b@\n1 CHIL @c@\n0 @h@ FAM\n1 HUSB @c@\n1 CHIL @d@\n0 @i@ FAM\n1 WIFE @d@\n1 CHIL @e@")
+    let line = paternal_line(t,1)
+    assert line.ancestors.len() == 1 && line.ancestors[0] == 0
+    assert line.descendants.len() == 2 && line.descendants[1] == 3
+    assert maternal_line(t,3).descendants[0] == 4
+}

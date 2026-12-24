@@ -1,0 +1,54 @@
+namespace desktop
+
+test "media attached offline survives reopening without original files and waits for server acknowledgement" {
+    provide { std.sys.Host, database.Native } {
+        let temp = std.r#test.TempDir.with_prefix("family-media")?
+        defer temp.close_quiet()
+        let path = std.path.join(temp.path(),"family.ged")
+        let note = std.path.join(temp.path(),"Memo.txt")
+        std.sys.write_text(path,"0 HEAD\n1 GEDC\n2 VERS 7.0\n0 @i@ INDI\n1 NAME Nora\n0 TRLR")?
+        std.sys.write_text(note,"Memo")?
+        let s = open_local(temp.path(),"",path,"")?
+        assert save_attachment(mut s,note)? == "Media attached."
+        assert save_attachment(mut s,note)? == "Already attached."
+        std.sys.write_text(note,"Different")?
+        let fresh = open_local(temp.path(),"","",s.local.id)?
+        assert fresh.local.pending == 1 && fresh.tree.people[0].media.len() == 1
+        assert fresh.tree.objects[0].files[0].content == "TWVtbw=="
+        let remote = shared.Remote { id: "remote", title: "Family", role: "owner", count: 1, digest: s.local.digest.clone() }
+        let row = Choice { remote: remote, link: true, local: s.local.id.clone() }
+        database.begin(temp.path())?
+        defer database.Native.close()
+        let pull = prepare_pull(mut row,"owner")?
+        assert pull.uploads.len() == 1 && pull.uploads[0].name == "Memo.txt"
+        let replica = shared.Replica { id: "remote", role: "owner", revision: 0, tree: database.load(s.local.id,true)? }
+        replica.tree.bundled = true
+        assert (try apply_pull(mut row,replica,"profile")).is_err()
+        assert database.one("SELECT pending FROM uploads WHERE scope=?",[s.local.id.clone()])? == "1"
+    }
+}
+
+test "offline media sync stages files independently and rejects a mismatched response" {
+    let obj = shared.MediaObject { id:"@M@", uid:"server", files:[
+        shared.MediaFile { attachment:"a", reference:"one.jpg", path:"one.jpg", mime:"image/jpeg" },
+        shared.MediaFile { attachment:"b", reference:"two.wav", path:"two.wav", mime:"audio/wav" }
+    ] }
+    let replica = shared.Replica { id:"tree", role:"owner", revision:1, tree:shared.Tree { people:[], objects:[obj.clone()] } }
+    let previous = replica.tree.clone()
+    previous.objects[0].files[0].content = "YQ=="
+    restore_files(mut replica.tree,previous)
+    assert next_download(replica.tree) == .Some(PhotoKey { object:0, file:1 })
+    let choice = Choice { remote:shared.Remote { id:"tree", title:"test", role:"owner", count:1 } }
+    let picker = Picker { staged:.Some(replica.clone()), object:0, file:1 }
+    assert (try receive_replica(mut picker,std.json.encode(previous.objects[0].files[0]),choice)).is_err()
+    assert picker.staged.is_none() && previous.objects[0].files[0].content == "YQ==" && previous.objects[0].files[1].content.is_empty()
+    picker.staged = .Some(replica.clone())
+    obj.files[1].content = "Yg=="
+    let finished = receive_replica(mut picker,std.json.encode(obj.files[1]),choice)?
+    assert next_download(finished.tree).is_none()
+    assert finished.tree.objects[0].files[1].content == "Yg=="
+    let linked = replica.tree.clone()
+    linked.objects[0].uid = "local"
+    local_archive_files(mut linked,finished.tree)
+    assert next_download(linked).is_none()
+}

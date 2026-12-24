@@ -1,0 +1,154 @@
+namespace desktop
+
+priv extern service Photos {
+    fn choose(mut out: [u8]) -> u64 = "family_choose_media"
+    fn dock_icon() = "family_dock_icon"
+    fn thumbnail(data: [u8], mut pixels: [u8]) -> u64 = "family_thumbnail"
+}
+
+@derive(Copy, Eq, Hash)
+priv struct PhotoKey {
+    object: u64
+    file: u64
+}
+
+@derive(Copy)
+priv struct Photo {
+    image: ui.ImageId
+    width: f32
+    height: f32
+}
+
+priv fn read_photo(tree: shared.Tree, folder: str, key: PhotoKey, mut sh: ui.Window) -> Option<Photo> needs { Photos, std.sys.Fs, ui.WindowHost } {
+    let .Some(f) = tree.objects[key.object].files.get_view(key.file) else { return .None }
+    if !f.mime.starts_with("image/") || f.path.is_empty() { return .None }
+    let bytes: Vec<u8> = []
+    if tree.bundled || !f.attachment.is_empty() {
+        bytes = std.enc.base64_decode_vec(f.content, .Standard) ?? []
+    } else {
+        let .Some(path) = local_file(folder, f.path) else { return .None }
+        let stat = std.sys.Fs.lstat(path) catch { std.sys.IoError { .. } => return .None }
+        if stat.len > 33554432 { return .None }
+        bytes = std.sys.Fs.read(path) ?? []
+    }
+    upload_photo(bytes,mut sh)
+}
+
+priv fn upload_photo(bytes: [u8], mut sh: ui.Window) -> Option<Photo> needs { Photos, ui.WindowHost } {
+    if bytes.is_empty() { return .None }
+    let pixels = Vec.zeroed_u8(512 * 512 * 4)
+    let dimensions = Photos.thumbnail(bytes, mut pixels)
+    let w = dimensions >> 32
+    let h = dimensions & 4294967295
+    if w == 0 || h == 0 || w > 512 || h > 512 { return .None }
+    let image = sh.upload_image(pixels.view_of()[0..w * h * 4], w, h)
+    if image.is_none() { return .None }
+    .Some(Photo { image: image, width: w.to_f32(), height: h.to_f32() })
+}
+
+priv struct Gallery {
+    logo: Option<Photo> = .None
+    initialized: bool = false
+    cache: Map<PhotoKey, Option<Photo>> = Map.new()
+    dirty: bool = true
+    width: f32 = 0.0
+    height: f32 = 0.0
+}
+
+priv fn photo_at(g: Gallery, key: PhotoKey) -> Option<Photo> {
+    g.cache.lookup(key) ?? .None
+}
+
+priv fn portrait(s: State, id: u64) -> Option<Photo> {
+    for a in s.tree.people[id].media {
+        if !a.context.is_empty() { continue }
+        for j in 0..s.tree.objects[a.object].files.len() {
+            if photo_at(s.gallery, PhotoKey { object: a.object, file: j }) is .Some(photo) {
+                return .Some(photo)
+            }
+        }
+    }
+    .None
+}
+
+priv fn collect_photos(s: State, id: u64, all: bool, mut wanted: Vec<PhotoKey>) {
+    for a in s.tree.people[id].media {
+        if !all && !a.context.is_empty() { continue }
+        let .Some(obj) = s.tree.objects.get_view(a.object) else { continue }
+        for j in 0..obj.files.len() {
+            if wanted.len() >= 64 { return }
+            if !obj.files[j].mime.starts_with("image/") { continue }
+            let key = PhotoKey { object: a.object, file: j }
+            if !wanted.contains(key) { wanted.push(key) }
+            if !all && (!s.gallery.cache.contains(key) || photo_at(s.gallery, key).is_some()) { return }
+        }
+    }
+}
+
+// Upload on the window's own renderer. Keep failed decodes cached as well,
+// so dragging the canvas never repeatedly reads a broken attachment.
+priv fn refresh_photos(mut s: State, folder: str, mut sh: ui.Window, width: f32, height: f32) -> bool needs { Photos, std.sys.Fs, ui.WindowHost } {
+    if !s.gallery.dirty && s.gallery.width == width && s.gallery.height == height { return false }
+    s.gallery.dirty = false
+    s.gallery.width = width
+    s.gallery.height = height
+    let wanted: Vec<PhotoKey> = []
+    if s.panel && !s.directory { collect_photos(s, s.focus, true, mut wanted) }
+    let size = canvas_size(s, width, height)
+    let cam = s.camera ?? fitted(s.graph, size)
+    if s.fan.is_empty() && cam.scale >= 0.30 {
+        for id in s.graph.ids {
+            if wanted.len() >= 64 { break }
+            if s.tree.people[id].media.is_empty() { continue }
+            let r = screen(s.graph.nodes[id], cam, size)
+            if r.x + r.w < 0.0 || r.y + r.h < 0.0 || r.x > size.w || r.y > size.h { continue }
+            collect_photos(s, id, false, mut wanted)
+        }
+    }
+    let changed = false
+    if !s.gallery.initialized {
+        s.gallery.initialized = true
+        s.gallery.logo = upload_photo(std.sys.Fs.read("branding/family-blood-192.png") ?? [],mut sh)
+        changed = s.gallery.logo.is_some()
+    }
+    let old = s.gallery.cache.keys_view()
+    let stale: Vec<PhotoKey> = []
+    for k in old {
+        if !wanted.contains(k) { stale.push(k) }
+    }
+    for k in stale {
+        if photo_at(s.gallery, k) is .Some(photo) { sh.release_image(photo.image) }
+        let _ = s.gallery.cache.remove(k)
+        changed = true
+    }
+    for k in wanted {
+        if s.gallery.cache.contains(k) { continue }
+        let photo = read_photo(s.tree, folder, k, mut sh)
+        if photo.is_none() { s.gallery.dirty = true }
+        s.gallery.cache.insert(k, photo)
+        changed = true
+    }
+    changed
+}
+
+priv fn scaled(photo: Photo, max_w: f32, max_h: f32) -> ui.Size {
+    let ratio = max_w / photo.width
+    if photo.height * ratio > max_h { ratio = max_h / photo.height }
+    ui.Size { w: photo.width * ratio, h: photo.height * ratio }
+}
+
+priv fn card_photos(s: State, cam: Camera, size: ui.Size, mut v: ui.View<Msg>) {
+    if cam.scale < 0.30 || s.gallery.cache.len() == 0 { return }
+    for id in s.graph.ids {
+        let .Some(photo) = portrait(s, id) else { continue }
+        let r = screen(s.graph.nodes[id], cam, size)
+        let edge = 48.0 * cam.scale
+        let box = scaled(photo, edge, edge)
+        let x = r.x + (36.0 * cam.scale - box.w * 0.5)
+        let y = r.y + (r.h - box.h) * 0.5
+        if x < 0.0 || y < 0.0 || x + box.w > size.w || y + box.h > size.h { continue }
+        v.col("at$id", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: x, top: y } }) { mut v =>
+            v.image("portrait", box, photo.image)
+        }
+    }
+}

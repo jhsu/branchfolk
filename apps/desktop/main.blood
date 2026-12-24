@@ -1,0 +1,468 @@
+namespace desktop
+
+priv enum Msg {
+    Focus { index: u64 }
+    ViewMode { fan: bool }
+    Manage
+    Pick { action: u64, index: u64 }
+    Transfer
+    AutoSync
+    CheckLink { attempt: u64 }
+    Connect { action: u64 }
+    Line
+    Maternal
+    StopLine
+    Visibility
+    EditDetails
+    Draft { field: DetailField, value: str }
+    Deceased { value: bool }
+    SaveDetails
+    CancelEdit
+    Find
+    Dismiss
+    Filter { value: str }
+    Next
+    Previous
+    Choose
+    AttachMedia
+    OpenMedia { object: u64, file: u64 }
+    Back
+    Directory
+    Details
+    ClosePanel
+    Search { text: str }
+    Page { start: u64 }
+    Fit
+    Center
+    Reset
+    Zoom { camera: Camera }
+    Pointer { event: ui.InputEvent }
+}
+
+@derive(Copy)
+priv struct Drag {
+    id: Option<u64>
+    x: f32
+    y: f32
+    twice: bool = false
+    moved: bool = false
+}
+
+priv struct State {
+    tree: shared.Tree
+    connection: Connection = Connection {}
+    scratch: str = ""
+    release: Vec<ui.ImageId> = []
+    picker: Picker = Picker {}
+    auto_sync: AutoSync = AutoSync {}
+    local: Local = Local {}
+    graph: Graph
+    fan: Vec<Sector> = []
+    tree_camera: Option<Camera> = .None
+    tree_focus: u64 = 0
+    // Signed generation distance in the trace, independent of full-tree layout.
+    maternal: bool = false
+    generations: Map<u64,i64> = Map.new()
+    original_graph: Option<Graph> = .None
+    original_camera: Option<Camera> = .None
+    original_focus: u64 = 0
+    line: shared.Lineage = shared.Lineage {}
+    camera: Option<Camera> = .None
+    drag: Option<Drag> = .None
+    focus: u64 = 0
+    history: Vec<u64> = []
+    start: u64 = 0
+    panel: bool = false
+    directory: bool = false
+    query: str = ""
+    matches: Vec<u64> = []
+    finder: Finder = Finder {}
+    gallery: Gallery = Gallery {}
+    editing: bool = false
+    draft: shared.Details = shared.Details { name: "", birth: "", birthplace: "", death: "", deathplace: "", deceased: false }
+    edit_error: str = ""
+    media_notice: str = ""
+}
+
+priv fn initial(move tree: shared.Tree) -> State {
+    let graph = layout(tree, 0)
+    let s = State { tree: move tree, graph: move graph }
+    open_branch(mut s)
+    s
+}
+
+priv fn open_branch(mut s: State) {
+    // Keep large imports legible at startup; Fit tree remains an explicit overview.
+    let cam = fitted(s.graph, ui.Size { w: 960.0, h: 728.0 })
+    if cam.scale < 0.6 { center(mut s) }
+    else { s.camera = .None }
+}
+
+priv fn filter_directory(mut s: State, move text: str) {
+    s.query = move text
+    s.start = 0
+    s.matches.clear()
+    if s.query.is_empty() { return }
+    let needle = std.text.lower(s.query)
+    for i in 0..s.tree.people.len() {
+        let alias_match = for alias in s.tree.people[i].aliases {
+            if std.text.lower(alias).contains(needle) { break true }
+        } else { false }
+        if alias_match || std.text.lower(s.tree.people[i].name).contains(needle) || std.text.lower(s.tree.people[i].id).contains(needle) {
+            s.matches.push(i)
+        }
+    }
+}
+
+priv fn center(mut s: State) {
+    let n = s.graph.nodes[s.focus]
+    s.camera = .Some(Camera { x: n.x, y: n.y })
+}
+
+priv fn select_person(mut s: State, id: u64, remember: bool, recenter: bool) {
+    if !s.fan.is_empty() {
+        if remember && recenter && id != s.fan[0].id { s.history.push(s.fan[0].id) }
+        s.focus = id
+        s.editing = false
+        s.directory = false
+        s.media_notice = ""
+        if recenter { root_fan(mut s,id) }
+        return
+    }
+    if remember && s.focus != id { s.history.push(s.focus) }
+    s.editing = false
+    s.focus = id
+    s.media_notice = ""
+    let opening = !s.panel
+    s.panel = true
+    s.directory = false
+    if !s.generations.is_empty() {
+        if s.original_graph is .Some(g) {
+            if g.nodes[id].placed { trace(mut s); return }
+            toggle_line(mut s)
+        } else if s.graph.nodes[id].placed { trace(mut s) }
+        else { toggle_line(mut s) }
+    }
+    if !s.graph.nodes[id].placed {
+        s.graph = layout(s.tree, id)
+        open_branch(mut s)
+    }
+    if recenter || opening { center(mut s) }
+}
+
+priv fn pointer(mut s: State, e: ui.InputEvent) {
+    let size = ui.Size { w: e.rect.w, h: e.rect.h }
+    let cam = view_camera(s,size)
+    match e.kind {
+        .Down { clicks: clicks, .. } => {
+            let target = if s.fan.is_empty() { hit(s.graph,cam,size,e.x,e.y) } else { fan_hit(s.fan,cam,size,e.x,e.y) }
+            s.drag = .Some(Drag { id: target, twice: clicks == 2, x: e.x, y: e.y })
+        }
+        .Move => {
+            let .Some(d) = s.drag else { return }
+            let dx = e.x - d.x
+            let dy = e.y - d.y
+            if !d.moved && dx.abs() + dy.abs() < 4.0 { return }
+            if s.fan.is_empty() && d.id is .Some(id) {
+                s.camera = .Some(cam)
+                s.graph.nodes[id].x += dx / cam.scale
+                s.graph.nodes[id].y += dy / cam.scale
+                s.graph.nodes[id].moved = true
+                reroute(mut s.graph)
+            } else {
+                s.camera = .Some(Camera { x: cam.x - dx / cam.scale, y: cam.y - dy / cam.scale, scale: cam.scale })
+            }
+            s.drag = .Some(Drag { id: d.id, x: e.x, y: e.y, moved: true })
+        }
+        .Up { .. } => {
+            if s.drag is .Some(d) {
+                if !d.moved && (e.x - d.x).abs() + (e.y - d.y).abs() < 4.0 {
+                    if d.id is .Some(id) { select_person(mut s, id, true, d.twice && !s.fan.is_empty()) }
+                }
+            }
+            s.drag = .None
+        }
+        .Cancel => s.drag = .None
+        .Wheel { dy, .. } => {
+            let factor = 1.0 - dy * 0.004
+            if factor < 0.65 { factor = 0.65 }
+            if factor > 1.5 { factor = 1.5 }
+            s.camera = .Some(zoom(cam, factor, e.x - size.w * 0.5, e.y - size.h * 0.5))
+        }
+        _ => ()
+    }
+}
+
+priv fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
+    s.gallery.dirty = true
+    match move msg {
+        .ViewMode(fan) => switch_view(mut s,fan)
+        .Manage => ()
+        .Pick { .. } => ()
+        .Transfer => ()
+        .AutoSync => ()
+        .CheckLink(_) => ()
+        .Connect(_) => ()
+        .Visibility => toggle_others(mut s)
+        .Line => choose_line(mut s,false)
+        .Maternal => choose_line(mut s,true)
+        .StopLine => { if !s.generations.is_empty() { toggle_line(mut s) } }
+        .EditDetails => begin_edit(mut s)
+        .Draft { field, value } => {
+            match field {
+                .Name => s.draft.name = move value
+                .Birth => s.draft.birth = move value
+                .Birthplace => s.draft.birthplace = move value
+                .Death => s.draft.death = move value
+                .Deathplace => s.draft.deathplace = move value
+            }
+            s.edit_error = ""
+        }
+        .Deceased(value) => {
+            s.draft.deceased = value
+            s.edit_error = ""
+        }
+        .CancelEdit => s.editing = false
+        .SaveDetails => {
+            if s.editing {
+                s.edit_error = shared.update_details(mut s.tree, s.focus, s.draft)
+                if s.edit_error.is_empty() {
+                    s.editing = false
+                    let query = s.query.clone()
+                    filter_directory(mut s, move query)
+                }
+            }
+        }
+        .AttachMedia => ()
+        .OpenMedia { .. } => ()
+        .Find => {
+            s.finder.open = true
+            search_names(mut s.finder, s.tree, "")
+            cmds.focus(ui.key("window").child("shade").child("command").child("input"))
+        }
+        .Dismiss => s.finder.open = false
+        .Filter(value) => search_names(mut s.finder, s.tree, move value)
+        .Next => advance(mut s.finder, true)
+        .Previous => advance(mut s.finder, false)
+        .Choose => {
+            if s.finder.results.get_cloned(s.finder.cursor) is .Some(id) {
+                s.finder.open = false
+                select_person(mut s, id, true, true)
+            }
+        }
+        .Focus(i) => {
+            s.finder.open = false
+            select_person(mut s, i, true, true)
+        }
+        .Back => {
+            let prev = s.history.pop() ?? s.focus
+            select_person(mut s, prev, false, true)
+        }
+        .Directory => {
+            s.panel = true
+            s.directory = true
+        }
+        .Details => {
+            s.panel = true
+            s.directory = false
+        }
+        .ClosePanel => {
+            s.editing = false
+            s.panel = false
+            s.directory = false
+        }
+        .Search(text) => filter_directory(mut s, move text)
+        .Page(start) => s.start = start
+        .Fit => s.camera = .None
+        .Center => { if s.fan.is_empty() { center(mut s) } else { select_person(mut s,s.focus,true,true) } }
+        .Reset => {
+            if s.original_graph.is_some() { trace(mut s) }
+            else { s.graph = layout(s.tree, s.graph.ids[0]) }
+            s.camera = .None
+        }
+        .Zoom(cam) => s.camera = .Some(cam)
+        .Pointer(e) => pointer(mut s, e)
+    }
+}
+
+priv fn sidebar(s: State, mut v: ui.View<Msg>, muted: ui.StyleId) {
+    let .Some(person) = s.tree.people.get_view(s.focus) else { return }
+    v.col("side", ui.Box { w: .Fixed(300.0), h: .Fill, gap: 16.0, pad: ui.Insets.all(20.0), style: v.style(ui.Style { bg: .Some(ui.Color.from_rgb(0x1d2c2b, 1.0)) }) }) { mut v =>
+        v.row("heading", ui.Box { align: .Center }) { mut v =>
+            let title = if s.directory { "All people" } else if s.editing { "Edit details" } else { "Person details" }
+            v.text("label", title, v.style(ui.Style { font: ui.Font { face: ui.FACE_SEMIBOLD, size_pt: 15.0 } }))
+            v.space()
+            v.button("close", "Close", .ClosePanel)
+        }
+        if s.directory {
+            v.button("profile", "Return to details", .Details)
+            v.text("find", "Search by name or record ID", muted)
+            v.field("search", "Search people", s.query, ui.FieldSpec {}) { move text => .Search(move text) }
+            let total = if s.query.is_empty() { s.tree.people.len() } else { s.matches.len() }
+            let end = std.num.min(s.start + 20, total)
+            if total == 0 { v.text("empty", "No matching people", muted) }
+            else { v.text("page", "${s.start + 1} – $end of $total", muted) }
+            v.row("pages", ui.Box { gap: 8.0 }) { mut v =>
+                if s.start > 0 { v.button("prev", "Previous", .Page(s.start - 20)) }
+                if end < total { v.button("next", "Next", .Page(end)) }
+            }
+            v.scroll("list${s.start}", ui.Box { h: .Fill, gap: 6.0 }) { mut v =>
+                for index in s.start..end {
+                    let i = if s.query.is_empty() { index } else { s.matches[index] }
+                    v.button_box("i$i", s.tree.people[i].name, .Fill, .Fixed(34.0), ui.StyleId.none(), .Focus(i))
+                }
+            }
+        } else {
+            v.scroll("profile${s.focus}", ui.Box { h: .Fill, gap: 12.0 }) { mut v =>
+                v.text("title", person.name, v.style(ui.Style { font: ui.Font { scale: 1.45 } }))
+                v.text("id", "Record  ${person.id}", muted)
+                if !s.generations.is_empty() { line_panel(s,mut v,muted); return }
+                if !s.editing && !person.aliases.is_empty() {
+                    v.text("aliases", "Also known as", muted)
+                    for i in 0..person.aliases.len() {
+                        v.text("alias$i", person.aliases[i], ui.StyleId.none())
+                    }
+                }
+                profile_controls(s, person, mut v, muted)
+                if s.editing { return }
+                v.text("events", "LIFE EVENTS", muted)
+                if !person.birth.is_empty() || !person.birthplace.is_empty() {
+                    let date = if person.birth.is_empty() { "Date unknown" } else { person.birth.clone() }
+                    v.text("birth", "Born   $date", ui.StyleId.none())
+                    if !person.birthplace.is_empty() { v.text("from", person.birthplace, muted) }
+                }
+                else { v.text("noBirth", "Born   Date unknown", ui.StyleId.none()) }
+                for j in 0..person.events.len() {
+                    let entry = person.events[j]
+                    v.col("event$j",ui.Box { gap: 4.0 }) { mut v =>
+                        v.text("when","${entry.label}   ${entry.date}",ui.StyleId.none())
+                        for partner in entry.partners {
+                            v.button("partner$partner",s.tree.people[partner].name,.Focus(partner))
+                        }
+                        if !entry.place.is_empty() { v.text("where",entry.place,muted) }
+                    }
+                }
+                if person.deceased || !person.death.is_empty() || !person.deathplace.is_empty() {
+                    let when = if person.death.is_empty() { "Date unknown" } else { person.death.clone() }
+                    v.text("death", "Died   $when", ui.StyleId.none())
+                    if !person.deathplace.is_empty() { v.text("to", person.deathplace, muted) }
+                }
+                media_panel(s, person, mut v, muted)
+                v.text("parents", "PARENTS   ·   ${person.parents.len()}", muted)
+                if person.parents.is_empty() { v.text("none", "None recorded", ui.StyleId.none()) }
+                for i in person.parents {
+                    let role = if person.adoptive.contains(i) { "Adoptive · " } else if person.foster.contains(i) { "Foster · " } else { "" }
+                    v.button_box("p$i", "$role${s.tree.people[i].name}", .Fill, .Fixed(38.0), ui.StyleId.none(), .Focus(i))
+                }
+                v.text("children", "CHILDREN   ·   ${person.children.len()}", muted)
+                if person.children.is_empty() { v.text("noChildren", "None recorded", muted) }
+                for i in person.children {
+                    let child = s.tree.people[i]
+                    let role = if child.adoptive.contains(s.focus) { "Adopted · " } else if child.foster.contains(s.focus) { "Foster · " } else { "" }
+                    v.button_box("c$i", "$role${child.name}", .Fill, .Fixed(38.0), ui.StyleId.none(), .Focus(i))
+                }
+            }
+        }
+    }
+}
+
+priv fn draw(s: State, mut v: ui.View<Msg>) {
+    v.stack("window", ui.Box { h: .Fill }) { mut v =>
+        if s.picker.open { picker_view(s,mut v); return }
+        draw_tree(s, mut v)
+        if s.finder.open { command_bar(s, mut v) }
+        else {
+            v.key(.Char('k'), ui.Mods { ctrl: true }, .Find)
+            v.key(.Char('k'), ui.Mods { cmd: true }, .Find)
+        }
+    }
+}
+
+priv fn canvas_size(s: State, width: f32, height: f32) -> ui.Size {
+    let w = width - (if s.panel { 300.0 } else { 0.0 })
+    let h = height - 92.0
+    ui.Size { w: if w < 120.0 { 120.0 } else { w }, h: if h < 100.0 { 100.0 } else { h } }
+}
+
+priv fn draw_tree(s: State, mut v: ui.View<Msg>) {
+    let size = canvas_size(s, v.width(), v.height())
+    let cam = view_camera(s,size)
+    let muted = v.style(ui.Style { color: .Some(ui.Color.from_rgb(0xabc5ba, 1.0)) })
+    v.col("root", ui.Box { h: .Fill }) { mut v =>
+        v.row("bar", ui.Box { h: .Fixed(56.0), gap: 10.0, align: .Center, pad: ui.Insets.all(12.0) }) { mut v =>
+            if s.gallery.logo is .Some(logo) {
+                v.image_styled("brandIcon",ui.Size { w: 32.0, h: 32.0 },logo.image,v.style(ui.Style { radius: 7.0 }))
+            }
+            v.text("brand", "Branchfolk", v.style(ui.Style { font: ui.Font { scale: 1.28, face: ui.FACE_SEMIBOLD } }))
+            if !s.history.is_empty() { v.button("back", "Back", .Back) }
+            v.button("home", "Home", .Focus(0))
+            v.button("out", "−", .Zoom(zoom(cam, 0.8, 0.0, 0.0)))
+            v.text("scale", "${(cam.scale * 100.0).to_u64()}%", muted)
+            v.button("in", "+", .Zoom(zoom(cam, 1.25, 0.0, 0.0)))
+            v.button("fit", "Fit", .Fit)
+            v.button("center", "Center", .Center)
+            if s.fan.is_empty() {
+                v.button("reset", "Reset layout", .Reset)
+                if !s.editing { line_controls(s,mut v) }
+            } else { v.text("hint","Double-click a relative to recenter",muted) }
+            v.space()
+            v.button("find", "Find person   Ctrl K", .Find)
+            v.button("browse", "All people", .Directory)
+            if !s.panel || s.directory { v.button("details", "Details", .Details) }
+        }
+        v.row("body", ui.Box { h: .Fixed(size.h) }) { mut v =>
+            viewer(s, cam, size, mut v)
+            if s.panel { sidebar(s, mut v, muted) }
+        }
+        v.row("footer", ui.Box { h: .Fixed(36.0), gap: 8.0, align: .Center, pad: ui.Insets.all(4.0) }) { mut v =>
+            let active = v.style(ui.Style { radius: 6.0, bg: .Some(ui.Color.from_rgb(0x296958,1.0)) })
+            v.button_box("treeView","Tree",.Fixed(54.0),.Fixed(27.0),if s.fan.is_empty() { active } else { ui.StyleId.none() },.ViewMode(false))
+            v.button_box("fanView","Fan",.Fixed(54.0),.Fixed(27.0),if !s.fan.is_empty() { active } else { ui.StyleId.none() },.ViewMode(true))
+            if s.fan.is_empty() { v.text("count", "${s.graph.ids.len()} on canvas", muted) }
+            else { v.text("count","Family fan",muted) }
+            connection_bar(s.connection, s.picker.busy, mut v, muted)
+            if !s.auto_sync.notice.is_empty() { v.text("autoNotice",s.auto_sync.notice,muted) }
+            if !s.local.copy.is_empty() {
+                v.space()
+                v.text("copy","${s.local.title}  ·  ${s.local.pending} pending",muted)
+            } else if !s.local.id.is_empty() {
+                v.space()
+                v.text("local", "Saved locally  ·  ${s.local.pending} pending  ·  Offline", muted)
+            }
+            if s.tree.unresolved > 0 { v.text("warning", "${s.tree.unresolved} unresolved links", muted) }
+        }
+    }
+}
+
+pub fn main() -> u8 {
+    provide { Device, database.Native, std.sys.Clock.Live, std.sys.Random.Live, std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemStdio, std.sys.SystemProcess, Photos, ui.WindowHost } {
+        let args = std.os.args()
+        let render = args.len() > 0 && args[0] == "--preview-example"
+        let root = std.sys.Env.var("FAMILY_DESKTOP_DATA") ?? ".family-desktop"
+        let owner = std.sys.Env.var("FAMILY_USER") ?? ""
+        let first = args.get_cloned(0) ?? "apps/web/example.ged"
+        let file = if render { "apps/web/example.ged" } else { first.clone() }
+        let existing = if first == "--tree" { args.get_cloned(1) ?? "" } else { "" }
+        if first == "--list" {
+            return list_local(root,owner) catch { std.sys.IoError { .. } => return 1 }
+        }
+        let state = open_local(root,owner,file,existing) catch {
+            std.sys.IoError { .. } => {
+                std.sys.Stdio.eprintln("Cannot open local tree. Check the file, account and desktop database.")
+                return 1
+            }
+        }
+        if !state.tree.error.is_empty() {
+            std.sys.Stdio.eprintln(state.tree.error)
+            return 1
+        }
+        state.connection.server = std.sys.Env.var("FAMILY_SERVER") ?? "http://127.0.0.1:3070"
+        if render && state.tree.people.len() > 1 { return preview(mut state, args.get_cloned(1) ?? "") }
+        let tmp = std.r#test.TempDir.with_prefix("family-media") catch {
+            std.sys.IoError { .. } => return 1
+        }
+        defer tmp.close_quiet()
+        state.scratch = tmp.path().clone()
+        launch(move state)
+    }
+}

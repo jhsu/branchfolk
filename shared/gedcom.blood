@@ -1,0 +1,359 @@
+namespace shared
+
+@derive(std.Json)
+pub struct Person {
+    pub uid: str = ""
+    pub version: u64 = 0
+    pub editable: bool = false
+    pub suggestible: bool = false
+    pub id: str
+    pub name: str = ""
+    pub aliases: Vec<str> = []
+    pub events: Vec<LifeEvent> = []
+    pub adoptive: Vec<u64> = []
+    pub foster: Vec<u64> = []
+    pub birth: str = ""
+    pub death: str = ""
+    pub deceased: bool = false
+    pub birthplace: str = ""
+    pub deathplace: str = ""
+    pub sex: str = ""
+    pub maternal: Vec<u64> = []
+    pub paternal: Vec<u64> = []
+    pub role_only: bool = false
+    pub parents: Vec<u64> = []
+    pub children: Vec<u64> = []
+    pub media: Vec<Attachment> = []
+}
+
+@derive(std.Json)
+pub struct Tree {
+    pub actor: str = "Viewer"
+    pub attach: bool = false
+    pub admin: bool = false
+    pub people: Vec<Person>
+    pub families: Vec<Unit> = []
+    pub objects: Vec<MediaObject> = []
+    pub bundled: bool = false
+    pub unresolved: u64 = 0
+    pub error: str = ""
+}
+
+priv fn invalid(reason: str) -> Tree {
+    Tree { people: [], error: reason.clone() }
+}
+
+@derive(std.Json)
+pub struct Unit {
+    pub uid: str = ""
+    pub id: str
+    pub members: Vec<u64>
+}
+
+priv struct Family {
+    events: Vec<LifeEvent> = []
+    pedigree: Map<u64,str> = Map.new()
+    wives: Vec<u64> = []
+    husbands: Vec<u64> = []
+    excluded: Set<u64> = Set.new()
+    id: str
+    media: Vec<Attachment> = []
+    parents: Vec<u64> = []
+    children: Vec<u64> = []
+}
+
+@derive(Copy, Eq)
+priv enum Kind { Person, Family, Object }
+
+priv struct Entry {
+    id: str
+    kind: Kind
+    index: u64
+}
+
+priv struct Link {
+    person: str
+    family: str
+    pedigree: str = ""
+    wife: bool = false
+    husband: bool = false
+    excluded: bool = false
+    parent: bool
+}
+
+// Resolve pointers after sorting, independent of record order.
+priv fn lookup(entries: Vec<Entry>, id: str, kind: Kind) -> Option<u64> {
+    let lo: u64 = 0
+    let hi = entries.len()
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2
+        match std.text.cmp(entries[mid].id, id) {
+            .Less => lo = mid + 1
+            .Greater => hi = mid
+            .Equal => {
+                if entries[mid].kind == kind { return .Some(entries[mid].index) }
+                return .None
+            }
+        }
+    }
+    .None
+}
+
+priv fn token(line: str, mut pos: u64) -> str {
+    let start = pos
+    while pos < line.len() && line.byte(pos) != ' ' { pos += 1 }
+    let word = line[start..pos].clone()
+    while pos < line.len() && line.byte(pos) == ' ' { pos += 1 }
+    word
+}
+
+priv fn unique(mut ids: Vec<u64>, id: u64) {
+    if !ids.contains(id) { ids.push(id) }
+}
+
+priv fn valid_version(version: str) -> bool {
+    if version == "7.0" { return true }
+    if !version.starts_with("7.0.") || version.len() == 4 { return false }
+    for i in 4..version.len() {
+        if version.byte(i) < '0' || version.byte(i) > '9' { return false }
+    }
+    true
+}
+
+pub fn parse(source: str) -> Tree {
+    let tree = Tree { people: [] }
+    let families: Vec<Family> = []
+    let entries: Vec<Entry> = []
+    let links: Vec<Link> = []
+    let attachments: Vec<PendingMedia> = []
+    let media_level: u64 = 0
+    let form = false
+    let record = ""
+    let id = ""
+    let section = ""
+    let child_link: Option<u64> = .None
+    let version = ""
+    let previous: u64 = 0
+    let number: u64 = 0
+    for raw in source.replace("\r\n", "\n").replace("\r", "\n").lines() {
+        number += 1
+        let line = raw.trim()
+        if line.is_empty() { continue }
+        let pos: u64 = if number == 1 && line.starts_with("﻿") { 3 } else { 0 }
+        let level = std.num.parse_u64(token(line, mut pos)) ?? std.u64.MAX
+        let tag = token(line, mut pos)
+        if level > previous + 1 || level > 99 || tag.is_empty() || record == "TRLR" {
+            return invalid("Invalid GEDCOM structure at line $number.")
+        }
+        previous = level
+        if level <= media_level { media_level = 0 }
+        if level == 0 {
+            id = ""
+            if tag.starts_with("@") {
+                id = tag.clone()
+                tag = token(line, mut pos)
+            }
+            if (record == "") != (tag == "HEAD") { return invalid("Expected a single GEDCOM header.") }
+            record = tag.clone()
+            if tag == "INDI" || tag == "FAM" || tag == "OBJE" {
+                if id.is_empty() {
+                    // A missing XREF cannot be the target of a GEDCOM pointer.
+                    id = "Record $number"
+                } else if id.len() < 3 || !id.ends_with("@") || id == "@VOID@" {
+                    return invalid("Missing record identifier at line $number.")
+                }
+                let kind: Kind = if tag == "INDI" { .Person } else if tag == "FAM" { .Family } else { .Object }
+                let index = match kind {
+                    .Person => tree.people.len()
+                    .Family => families.len()
+                    .Object => tree.objects.len()
+                }
+                entries.push(Entry { id: id.clone(), kind: kind, index: index })
+                match kind {
+                    .Person => tree.people.push(Person { id: id.clone() })
+                    .Family => families.push(Family { id: id.clone() })
+                    .Object => tree.objects.push(MediaObject { id: id.clone() })
+                }
+            }
+            continue
+        }
+        if record.is_empty() { return invalid("Missing GEDCOM header.") }
+        if level == 1 { section = tag.clone(); child_link = .None }
+        let value = line[pos..line.len()].clone()
+        if record == "HEAD" && level == 2 && section == "GEDC" && tag == "VERS" {
+            version = value.clone()
+        }
+        if record == "OBJE" && section == "FILE" {
+            let o = tree.objects.len() - 1
+            if level == 1 {
+                tree.objects[o].files.push(media_file(value))
+                form = false
+            } else {
+                let j = tree.objects[o].files.len() - 1
+                if level == 2 {
+                    form = tag == "FORM"
+                    if form { tree.objects[o].files[j].format = value.clone() }
+                    if tag == "TITL" { tree.objects[o].files[j].title = value.clone() }
+                }
+                if form && level == 3 && tag == "MEDI" { tree.objects[o].files[j].medium = value.clone() }
+            }
+        }
+        if record == "FAM" { read_event(mut families[families.len()-1].events,level,section,tag,value) }
+        if record == "INDI" || record == "FAM" {
+            if tag == "OBJE" && value != "@VOID@" {
+                let family = record == "FAM"
+                let index = if family { families.len() - 1 } else { tree.people.len() - 1 }
+                let context = if level > 1 { section.clone() } else if family { "Family" } else { "" }
+                attachments.push(PendingMedia { target: value.clone(), family: family, index: index, context: context })
+                media_level = level
+            } else if media_level > 0 && level == media_level + 1 && tag == "TITL" {
+                let last = attachments.len() - 1
+                attachments[last].title = value.clone()
+            }
+        }
+        if record == "INDI" {
+            let i = tree.people.len() - 1
+            read_event(mut tree.people[i].events,level,section,tag,value)
+            if level == 1 && tag == "SEX" {
+                let old = tree.people[i].sex.clone()
+                tree.people[i].sex = if !old.is_empty() && old != value { "CONFLICT" } else { value.clone() }
+            }
+            if level == 2 && section == "FAMC" && child_link is .Some(last) {
+                if tag == "PEDI" { links[last].pedigree = value.clone() }
+                if (tag == "PEDI" && value != "BIRTH") || (tag == "STAT" && value != "PROVEN") {
+                    links[last].excluded = true
+                }
+            }
+            if level == 2 && section == "ADOP" && tag == "FAMC" && value != "@VOID@" {
+                links.push(Link { person: id.clone(), family: value.clone(), parent: false, excluded: true, pedigree: "ADOPTED" })
+            }
+            if (level == 1 && tag == "NAME") || (level == 2 && section == "NAME" && tag == "TRAN") {
+                let name = value.replace("/", "").trim()
+                if !name.is_empty() {
+                    if tree.people[i].name.is_empty() { tree.people[i].name = move name }
+                    else if tree.people[i].name != name && !tree.people[i].aliases.contains(name) {
+                        tree.people[i].aliases.push(move name)
+                    }
+                }
+            }
+            if level == 2 && section == "BIRT" {
+                if tag == "DATE" { tree.people[i].birth = value.clone() }
+                if tag == "PLAC" { tree.people[i].birthplace = value.clone() }
+            }
+            if level == 1 && tag == "DEAT" && value == "Y" { tree.people[i].deceased = true }
+            if level == 2 && section == "DEAT" {
+                if tag == "DATE" { tree.people[i].death = value.clone() }
+                if tag == "PLAC" { tree.people[i].deathplace = value.clone() }
+            }
+            if level == 1 && (tag == "FAMC" || tag == "FAMS") && value != "@VOID@" {
+                if tag == "FAMC" { child_link = .Some(links.len()) }
+                links.push(Link { person: id.clone(), family: value.clone(), parent: tag == "FAMS" })
+            }
+        }
+        if record == "FAM" && level == 1 && (tag == "HUSB" || tag == "WIFE" || tag == "CHIL") && value != "@VOID@" {
+            links.push(Link { person: value.clone(), family: id.clone(), parent: tag != "CHIL", husband: tag == "HUSB", wife: tag == "WIFE" })
+        }
+    }
+    if !valid_version(version) { return invalid("Expected GEDCOM 7.0 (HEAD / GEDC / VERS).") }
+    if record != "TRLR" { return invalid("Incomplete file: missing GEDCOM trailer.") }
+    if tree.people.is_empty() { return invalid("No individual records found.") }
+    entries.sort_by { (a: Entry, b: Entry) -> Ordering => std.text.cmp(a.id, b.id) }
+    for i in 1..entries.len() {
+        if entries[i].id == entries[i - 1].id { return invalid("Duplicate record: ${entries[i].id}") }
+    }
+    for link in links {
+        let .Some(p) = lookup(entries, link.person, .Person) else {
+            tree.unresolved += 1
+            continue
+        }
+        let .Some(f) = lookup(entries, link.family, .Family) else {
+            tree.unresolved += 1
+            continue
+        }
+        if link.wife { unique(mut families[f].wives,p) }
+        if link.husband { unique(mut families[f].husbands,p) }
+        if !link.pedigree.is_empty() { families[f].pedigree.insert(p,link.pedigree.clone()) }
+        if link.excluded { let _ = families[f].excluded.insert(p) }
+        if link.parent {
+            unique(mut families[f].parents, p)
+            if families[f].parents.len() > 16 { return invalid("Too many partners in one family.") }
+        }
+        else { unique(mut families[f].children, p) }
+    }
+    for link in attachments {
+        let .Some(index) = lookup(entries, link.target, .Object) else {
+            tree.unresolved += 1
+            continue
+        }
+        let a = Attachment { object: index, title: link.title.clone(), context: link.context.clone() }
+        if link.family { attach(mut families[link.index].media, a) }
+        else { attach(mut tree.people[link.index].media, a) }
+    }
+    let ambiguous_mother = Vec.filled(tree.people.len(),false)
+    let ambiguous = Vec.filled(tree.people.len(),false)
+    for family in families {
+        let members = family.parents.clone()
+        for child in family.children { unique(mut members,child) }
+        if !members.is_empty() { tree.families.push(Unit { id: family.id.clone(), members: move members }) }
+        for a in family.media {
+            for id in family.parents { attach(mut tree.people[id].media, a) }
+            for id in family.children { attach(mut tree.people[id].media, a) }
+        }
+        for parent in family.parents {
+            for event in family.events {
+                let entry = event.clone()
+                for other in family.parents { if other != parent { entry.partners.push(other) } }
+                tree.people[parent].events.push(move entry)
+            }
+        }
+        // Spouse roles are clues only when sex is unknown.
+        let mothers: Vec<u64> = []
+        let candidates: Vec<u64> = []
+        for parent in family.parents {
+            let sex = tree.people[parent].sex.clone()
+            let infer = (sex.is_empty() || sex == "U") && family.husbands.contains(parent) != family.wives.contains(parent)
+            if sex == "F" || (infer && family.wives.contains(parent)) {
+                mothers.push(parent)
+                tree.people[parent].role_only = sex != "F"
+            }
+            if sex == "M" || (infer && family.husbands.contains(parent)) {
+                candidates.push(parent)
+                tree.people[parent].role_only = sex != "M"
+            }
+        }
+        for child in family.children {
+            if !family.excluded.contains(child) {
+                if mothers.len() > 1 { ambiguous_mother[child] = true }
+                if mothers.len() == 1 && mothers[0] != child {
+                    unique(mut tree.people[child].maternal,mothers[0])
+                }
+                if candidates.len() > 1 { ambiguous[child] = true }
+                if candidates.len() == 1 && candidates[0] != child {
+                    unique(mut tree.people[child].paternal,candidates[0])
+                }
+            }
+            for parent in family.parents {
+                if child == parent { continue }
+                let kind = family.pedigree.lookup(child) ?? ""
+                if kind == "ADOPTED" { unique(mut tree.people[child].adoptive,parent) }
+                if kind == "FOSTER" { unique(mut tree.people[child].foster,parent) }
+                unique(mut tree.people[child].parents, parent)
+                unique(mut tree.people[parent].children, child)
+            }
+        }
+    }
+    for i in 0..tree.people.len() {
+        if tree.people[i].sex == "CONFLICT" { tree.people[i].sex = "U" }
+        if ambiguous_mother[i] || tree.people[i].maternal.len() > 1 { tree.people[i].maternal = [] }
+        if ambiguous[i] || tree.people[i].paternal.len() > 1 { tree.people[i].paternal = [] }
+    }
+    for p in mut tree.people {
+        if p.name.is_empty() { p.name = p.id.clone() }
+        p.events.sort_by { (a: LifeEvent, b: LifeEvent) -> Ordering =>
+            let x = event_year(a.date)
+            let y = event_year(b.date)
+            if x < y { .Less } else if x > y { .Greater } else { .Equal }
+        }
+    }
+    tree
+}

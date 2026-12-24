@@ -1,0 +1,83 @@
+namespace desktop
+
+priv fn upload_scope(local: Local) -> str {
+    if local.id.is_empty() { local.copy.clone() } else { local.id.clone() }
+}
+
+// Keep user-selected originals even when the linked snapshot uses on-demand media.
+priv fn overlay(mut tree: shared.Tree, mut local: Local) needs { database.Native } fails { std.sys.IoError } {
+    let scope = upload_scope(local)
+    for key in database.rows("SELECT hash FROM uploads WHERE scope=? ORDER BY rowid",[scope.clone()])? {
+        let item = database.decode<shared.Upload>(database.one("SELECT payload FROM uploads WHERE scope=? AND hash=?",[scope.clone(),key.clone()])?)?
+        let pending = database.one("SELECT pending FROM uploads WHERE scope=? AND hash=?",[scope.clone(),key.clone()])? == "1"
+        if pending { local.pending += 1 }
+        let found = false
+        for obj in mut tree.objects {
+            for file in mut obj.files {
+                if file.attachment == key {
+                    file.content = item.content.clone()
+                    found = true
+                }
+            }
+        }
+        if found || (!pending && !local.copy.is_empty()) { continue }
+        for i in 0..tree.people.len() {
+            if tree.people[i].id == item.person {
+                shared.append_upload(mut tree,i,item,key,key)
+                break
+            }
+        }
+    }
+}
+
+priv fn save_attachment(mut s: State, path: str) -> str needs { database.Native, std.sys.Fs } fails { std.sys.IoError } {
+    if s.picker.busy { return "Wait for sync to finish." }
+    if !s.tree.attach || !s.tree.people[s.focus].editable { return "No media access." }
+    let name = filename(path)
+    if !shared.attachment_name(name) { return "Unsupported file type or name." }
+    let size = std.sys.Fs.lstat(path)?.len
+    if size == 0 || size > 8388608 { return "Choose a file up to 8 MiB." }
+    let bytes = std.sys.Fs.read(path)?
+    if bytes.len() != size { return "File changed. Try again." }
+    let item = shared.Upload { person: s.tree.people[s.focus].id.clone(), name: name, content: std.enc.base64_str(bytes,.Standard) }
+    let key = shared.upload_id(item)
+    let scope = upload_scope(s.local)
+    if scope.is_empty() { return "Open a saved tree first." }
+    for obj in s.tree.objects {
+        for f in obj.files { if f.attachment == key { return "Already attached." } }
+    }
+    database.begin(s.local.root)?
+    defer database.Native.close()
+    if !s.local.copy.is_empty() && database.one("SELECT generation FROM copies WHERE key=?",[s.local.copy.clone()])? != s.local.generation {
+        return "Reopen the tree before attaching."
+    }
+    database.exec("INSERT INTO uploads VALUES(?,?,?,1)",[scope,key.clone(),std.json.encode(item)])?
+    database.commit()?
+    shared.append_upload(mut s.tree,s.focus,item,key,key)
+    s.local.pending += 1
+    s.gallery.dirty = true
+    "Media attached."
+}
+
+priv fn choose_attachment(mut s: State) -> str needs { Photos, database.Native, std.sys.Fs } fails { std.sys.IoError } {
+    let buf = Vec.zeroed_u8(4096)
+    let n = Photos.choose(mut buf)
+    if n == 0 { return "" }
+    let path = std.text.from_utf8(buf.slice(0,n)) ?? ""
+    save_attachment(mut s,path)?
+}
+
+// A linked owner already has the immutable GEDZIP. On-demand mode should
+// still work offline for its original files, even though server UUIDs differ.
+priv fn local_archive_files(mut tree: shared.Tree, original: shared.Tree) {
+    for i in 0..original.objects.len() {
+        if i >= tree.objects.len() || original.objects[i].id != tree.objects[i].id { continue }
+        for j in 0..original.objects[i].files.len() {
+            if j >= tree.objects[i].files.len() { continue }
+            let f = original.objects[i].files[j]
+            if !f.content.is_empty() && tree.objects[i].files[j].path == f.path && tree.objects[i].files[j].content.is_empty() {
+                tree.objects[i].files[j].content = f.content.clone()
+            }
+        }
+    }
+}

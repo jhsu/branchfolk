@@ -1,0 +1,115 @@
+namespace desktop
+
+@derive(Copy)
+priv struct Edge {
+    a: ui.canvas.Pt
+    b: ui.canvas.Pt
+    highlighted: bool
+    active: bool
+}
+
+priv fn project_point(p: ui.canvas.Pt, cam: Camera, size: ui.Size) -> ui.canvas.Pt {
+    ui.canvas.Pt.new(size.w*0.5+(p.x-cam.x)*cam.scale,size.h*0.5+(p.y-cam.y)*cam.scale)
+}
+
+priv fn connections(s: State, cam: Camera, size: ui.Size, mut v: ui.View<Msg>) {
+    let edges: Vec<Edge> = []
+    let highlights: Vec<Edge> = []
+    for path in s.graph.paths {
+        let id = path.child
+        let parent = path.parent
+        let highlighted = s.generations.contains(id) && shared.line_parent(s.tree.people[id],s.maternal) == .Some(parent) &&
+            s.generations.lookup(parent) == .Some((s.generations.lookup(id) ?? 0)+1)
+        let active = s.generations.is_empty() && (id == s.focus || parent == s.focus)
+        let a = project_point(path.points[0],cam,size)
+        for j in 1..path.points.len() {
+            let b = project_point(path.points[j],cam,size)
+            if std.num.max(a.x,b.x) >= 0.0 && std.num.min(a.x,b.x) <= size.w &&
+                std.num.max(a.y,b.y) >= 0.0 && std.num.min(a.y,b.y) <= size.h && (a.x != b.x || a.y != b.y) {
+                let edge = Edge { a: a, b: b, highlighted: highlighted, active: active }
+                if highlighted || active { highlights.push(edge) } else { edges.push(edge) }
+            }
+            a = b
+        }
+        if a.x < -16.0 || a.y < 0.0 || a.x > size.w+16.0 || a.y > size.h+16.0 { continue }
+        let d = std.num.clamp(8.0*cam.scale,3.5,13.0)
+        for sign in [-1.0f32,1.0f32] {
+            let arrow = Edge {
+                a: ui.canvas.Pt.new(a.x+sign*d*0.65,a.y-d-1.0)
+                b: ui.canvas.Pt.new(a.x,a.y-1.0)
+                highlighted: highlighted
+                active: active
+            }
+            if highlighted || active { highlights.push(arrow) } else { edges.push(arrow) }
+        }
+    }
+    for edge in highlights { edges.push(edge) }
+    let start: u64 = 0
+    while start < edges.len() {
+        let end = std.num.min(start + ui.canvas.CTX_STROKES, edges.len())
+        v.canvas_static("links$start", size) { mut c =>
+            for i in start..end {
+                let e = edges[i]
+                let color: u32 = if e.highlighted { if s.maternal { 0xd3acff } else { 0xffc65c } } else if e.active { 0x8cdbc0 } else { 0x668b80 }
+                let width: f32 = if e.highlighted { 3.4 } else if e.active { 2.4 } else { 1.5 }
+                c.line(e.a,e.b,ui.canvas.StrokeStyle { ink: ui.Color.from_rgb(color,1.0), width: width*std.num.clamp(cam.scale,0.68,1.5), caps: ui.CAP_ROUND })
+            }
+        }
+        start = end
+    }
+}
+
+priv fn paint_cards(s: State, cam: Camera, size: ui.Size, mut v: ui.View<Msg>) {
+    let z = cam.scale
+    for id in s.graph.ids {
+        let r = screen(s.graph.nodes[id], cam, size)
+        if r.x + r.w < 0.0 || r.y + r.h < 0.0 || r.x > size.w || r.y > size.h { continue }
+        let active = id == s.focus
+        let traced = s.generations.contains(id)
+        let fill: u32 = if active { 0x23624e } else if traced { if s.maternal { 0x45335c } else { 0x483a22 } } else { 0x243735 }
+        let border: u32 = if traced { if s.maternal { 0xd3acff } else { 0xffc65c } } else if active { 0x93e3c2 } else { 0x48625b }
+        let _ = v.paint_rect(ui.PaintRect {
+            at: r, fill: ui.Color.from_rgb(fill, 1.0), radius: 11.0 * z,
+            border_w: if traced { 2.5 } else if active { 2.0 } else { 1.0 }, border_color: ui.Color.from_rgb(border, 1.0)
+        })
+        if z < 0.30 { continue }
+        let .Some(p) = s.tree.people.get_view(id) else { continue }
+        let inset: f32 = if portrait(s, id).is_some() { 70.0 } else { 14.0 }
+        let x = r.x + inset * z
+        let _ = v.paint_text(p.name, ui.PaintText {
+            at: ui.Rect.new(x, r.y + 10.0 * z, r.w - (inset + 14.0) * z, 26.0 * z)
+            color: ui.Color.from_rgb(0xf0f7ef, 1.0)
+            font: ui.Font { size_pt: 16.0 * z, face: ui.FACE_SEMIBOLD }
+        })
+        let dates = if !p.death.is_empty() {
+            "${p.birth}  –  ${p.death}"
+        } else if !p.birth.is_empty() { "Born ${p.birth}" } else { p.id.clone() }
+        let _ = v.paint_text(dates, ui.PaintText {
+            at: ui.Rect.new(x, r.y + 38.0 * z, r.w - (inset + 14.0) * z, 22.0 * z)
+            color: ui.Color.from_rgb(0xb7d5ca, 1.0)
+            font: ui.Font { size_pt: 12.0 * z }
+        })
+    }
+}
+
+priv fn viewer(s: State, cam: Camera, size: ui.Size, mut v: ui.View<Msg>) {
+    let style = v.style(ui.Style { clip_children: true, bg: .Some(ui.Color.from_rgb(0x142120, 1.0)) })
+    v.stack("tree", ui.Box { w: .Fixed(size.w), h: .Fixed(size.h), style: style }) { mut v =>
+        if !s.fan.is_empty() { paint_fan(s,cam,size,mut v) }
+        else {
+            connections(s, cam, size, mut v)
+            v.stack("cards", ui.Box { w: .Fixed(size.w), h: .Fixed(size.h) }) { mut v =>
+                paint_cards(s, cam, size, mut v)
+                card_photos(s, cam, size, mut v)
+            }
+        }
+    }
+    v.on_input { move e =>
+        if e.kind is .Down { button: .Left, .. } { return .Send(.Pointer(move e)) }
+        if e.kind is .Wheel { .. } { return .Send(.Pointer(move e)) }
+        if s.drag.is_some() {
+            if e.kind is .Move || e.kind is .Up { .. } || e.kind is .Cancel { return .Send(.Pointer(move e)) }
+        }
+        .Pass
+    }
+}

@@ -1,0 +1,84 @@
+namespace shared
+
+priv fn media_example() -> str {
+    "0 HEAD\n1 GEDC\n2 VERS 7.0\n0 @P@ INDI\n1 BIRT\n2 OBJE @M@\n3 TITL Baby picture\n1 OBJE @lost@\n0 @C@ INDI\n0 @F@ FAM\n1 HUSB @P@\n1 CHIL @C@\n1 MARR\n2 OBJE @M@\n0 @M@ OBJE\n1 FILE Media/Fox%20family.jpg\n2 FORM image/jpeg\n3 MEDI PHOTO\n2 TITL Family album\n1 FILE audio.wav\n2 FORM audio/wav\n0 TRLR"
+}
+
+test "shared objects with event titles and multiple files" {
+    let t = parse(media_example())
+    assert t.error.is_empty()
+    assert t.unresolved == 1
+    assert t.objects.len() == 1
+    assert t.objects[0].files.len() == 2
+    assert t.objects[0].files[0].title == "Family album"
+    assert t.objects[0].files[0].path == "Media/Fox family.jpg"
+    assert t.objects[0].files[0].medium == "PHOTO"
+    assert t.people[0].media.len() == 2
+    assert t.people[0].media[0].context == "BIRT"
+    assert t.people[0].media[0].title == "Baby picture"
+    assert t.people[1].media[0].context == "MARR"
+    assert t.people[1].media[0].object == 0
+}
+
+test "media paths stay inside the selected directory" {
+    for path in ["../x", "%2e%2e/x", "file:///tmp/x", "https://host/test", "/absolute", "a%5Cb", "a%00b", "x/%2Ffoo", "C:/test"] {
+        assert relative_media(path).is_empty()
+    }
+    assert relative_media("./a/b%20c") == "a/b c"
+}
+
+test "GEDZIP loads only referenced files by decoded path" {
+    let z = zip.Archive.new()
+    z.put("gedcom.ged", media_example(), .Deflated) catch { _ => { assert false; return } }
+    z.put("Media/Fox family.jpg", "test", .Stored) catch { _ => { assert false; return } }
+    let t = import_bytes(z.to_bytes())
+    assert t.bundled && t.error.is_empty()
+    assert t.objects[0].files[0].content == "dGVzdA=="
+    assert t.objects[0].files[1].content.is_empty()
+    assert !import_bytes("PKbroken").error.is_empty()
+}
+
+test "GEDZIP supports custom names and resolves media beside the nested tree" {
+    let z = zip.Archive.new()
+    z.put("__MACOSX/Family/._Tree.ged", "metadata", .Stored)?
+    z.put("Family/Tree.GEDCOM", media_example(), .Deflated)?
+    z.put("Family/Media/Fox family.jpg", "test", .Deflated)?
+    z.put("Media/Fox family.jpg", "wrong", .Stored)?
+    z.put("audio.wav", "outside", .Stored)?
+    let t = import_bytes(z.to_bytes())
+    assert t.error.is_empty() && t.bundled
+    assert t.objects[0].files[0].content == "dGVzdA=="
+    assert t.objects[0].files[1].content.is_empty()
+}
+
+test "GEDZIP rejects absent and ambiguous trees but prefers the standard entry" {
+    let z = zip.Archive.new()
+    z.put("photo.jpg", "test", .Stored)?
+    assert import_bytes(z.to_bytes()).error.contains("no .ged")
+    z.put("Bennett.ged", media_example(), .Stored)?
+    assert import_bytes(z.to_bytes()).error.is_empty()
+    z.put("second.GED", "bad", .Stored)?
+    assert import_bytes(z.to_bytes()).error.contains("Multiple")
+    z.put("gedcom.ged", media_example(), .Deflated)?
+    assert import_bytes(z.to_bytes()).error.is_empty()
+}
+
+test "GEDZIP refuses unsafe document paths" {
+    let z = zip.Archive.new()
+    z.put("../Family.ged", media_example(), .Stored)?
+    assert import_bytes(z.to_bytes()).error.contains("Unsafe")
+}
+
+test "GEDZIP rejects corrupted referenced media instead of silently dropping it" {
+    let z = zip.Archive.new()
+    z.put("gedcom.ged",media_example(),.Stored)?
+    z.put("audio.wav","sample",.Stored)?
+    let bytes = z.to_bytes()
+    for i in 0..bytes.len()-6 {
+        if bytes[i] == 's' && bytes[i+1] == 'a' && bytes[i+2] == 'm' && bytes[i+3] == 'p' {
+            bytes[i] = 'x'
+            break
+        }
+    }
+    assert !import_bytes(bytes).error.is_empty()
+}

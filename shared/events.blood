@@ -1,0 +1,45 @@
+namespace shared
+
+@derive(std.Json)
+pub struct LifeEvent {
+    pub label: str
+    pub date: str = ""
+    pub place: str = ""
+    pub partners: Vec<u64> = []
+}
+
+priv fn event_label(tag: str) -> str {
+    match tag {
+        "MARR" => "Married"
+        "DIV" => "Divorced"
+        "ENGA" => "Engaged"
+        "ADOP" => "Adopted"
+        "GRAD" => "Graduated"
+        "IMMI" => "Immigrated"
+        "NATU" => "Naturalized"
+        "EVEN" => "Event"
+        _ => ""
+    }
+}
+
+priv fn read_event(mut events: Vec<LifeEvent>, level: u64, section: str, tag: str, value: str) {
+    let label = event_label(section)
+    if label.is_empty() { return }
+    if level == 1 { events.push(LifeEvent { label: move label }); return }
+    if level != 2 || events.is_empty() { return }
+    let i = events.len()-1
+    if tag == "DATE" { events[i].date = value.clone() }
+    if tag == "PLAC" { events[i].place = value.clone() }
+    if tag == "TYPE" && section == "EVEN" && !value.is_empty() { events[i].label = value.clone() }
+}
+
+// Preserve GEDCOM date text. Interleave individual and family milestones by year.
+priv fn event_year(date: str) -> u64 {
+    for part in date.split(" ") {
+        if part.len() == 4 {
+            let year = std.num.parse_u64(part) ?? 0
+            if year > 0 { return year }
+        }
+    }
+    std.u64.MAX
+}

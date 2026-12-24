@@ -1,0 +1,29 @@
+{
+  "name": "family-blood-probe",
+  "main": "worker.ts",
+  "compatibility_date": "2026-06-01",
+  "containers": [
+    {
+      "class_name": "FamilyProbe",
+      "image": "./Dockerfile",
+      "image_build_context": "../..",
+      "max_instances": 1
+    }
+  ],
+  "durable_objects": {
+    "bindings": [
+      {
+        "name": "PROBE",
+        "class_name": "FamilyProbe"
+      }
+    ]
+  },
+  "migrations": [
+    {
+      "tag": "v1",
+      "new_sqlite_classes": [
+        "FamilyProbe"
+      ]
+    }
+  ]
+}

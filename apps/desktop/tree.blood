@@ -1,0 +1,255 @@
+namespace desktop
+
+priv const CARD_W: f32 = 208.0
+priv const CARD_H: f32 = 72.0
+
+@derive(Copy)
+priv struct Node {
+    moved: bool = false
+    lane: f32 = 0.0
+    placed: bool = false
+    level: i64 = 0
+    x: f32 = 0.0
+    y: f32 = 0.0
+}
+
+priv struct Graph {
+    links: Vec<Neighbors> = []
+    paths: Vec<Route> = []
+    nodes: Vec<Node> = []
+    ids: Vec<u64> = []
+}
+
+priv fn enqueue(mut g: Graph, id: u64, level: i64) {
+    if g.nodes[id].placed { return }
+    g.nodes[id] = Node { placed: true, level: level }
+    g.ids.push(id)
+}
+
+priv const STEP: f32 = CARD_W + 32.0
+priv const ROW: f32 = CARD_H + 106.0
+
+priv struct Neighbors {
+    parents: Vec<u64> = []
+    children: Vec<u64> = []
+    ports: Map<u64,f32> = Map.new()
+    family: str = ""
+}
+
+priv struct RankItem {
+    id: u64
+    target: f32 = 0.0
+    order: u64 = 0
+}
+
+priv struct Layer {
+    items: Vec<RankItem> = []
+}
+
+// Breadth-first seeds keep even cyclic imports finite and give each
+// shared ancestor one card. Topological relaxation handles unequal paths.
+priv fn layout(tree: shared.Tree, root: u64) -> Graph {
+    let g = Graph {}
+    for _ in tree.people { g.nodes.push(Node {}) }
+    enqueue(mut g,root,0)
+    let i: u64 = 0
+    while i < g.ids.len() {
+        let id = g.ids[i]
+        let level = g.nodes[id].level
+        for parent in tree.people[id].parents { enqueue(mut g,parent,level+1) }
+        for child in tree.people[id].children { enqueue(mut g,child,level-1) }
+        i += 1
+    }
+    arrange(mut g,tree,false,false)
+    g
+}
+
+priv fn arrange(mut g: Graph, tree: shared.Tree, isolated: bool, maternal: bool) {
+    let pending = Vec.filled(g.nodes.len(),0u64)
+    let ready: Vec<u64> = []
+    for _ in g.nodes { g.links.push(Neighbors {}) }
+    for id in g.ids {
+        for parent in tree.people[id].parents {
+            if !g.nodes[parent].placed { continue }
+            if isolated && (shared.line_parent(tree.people[id],maternal) != .Some(parent) ||
+                g.nodes[parent].level != g.nodes[id].level+1) { continue }
+            g.links[id].parents.push(parent)
+            g.links[parent].children.push(id)
+            pending[id] += 1
+        }
+        if pending[id] == 0 { ready.push(id) }
+    }
+    let i: u64 = 0
+    while i < ready.len() {
+        let id = ready[i]
+        let level = g.nodes[id].level-1
+        for child in g.links[id].children {
+            if g.nodes[child].level > level { g.nodes[child].level = level }
+            pending[child] -= 1
+            if pending[child] == 0 { ready.push(child) }
+        }
+        i += 1
+    }
+    let origin = g.nodes[g.ids[0]].level
+    let low: i64 = 0
+    let high: i64 = 0
+    for id in g.ids {
+        g.nodes[id].level -= origin
+        let level = g.nodes[id].level
+        g.nodes[id].y = -level.to_f32()*ROW
+        if level < low { low = level }
+        if level > high { high = level }
+    }
+    let rows: Vec<Layer> = []
+    for _ in 0..(high-low+1).to_u64() { rows.push(Layer {}) }
+    for id in g.ids {
+        rows[(g.nodes[id].level-low).to_u64()].items.push(RankItem { id: id })
+    }
+    for row in rows {
+        for j in 0..row.items.len() {
+            g.nodes[row.items[j].id].x = (j.to_f32()-(row.items.len().to_f32()-1.0)*0.5)*STEP
+        }
+    }
+    for pass in 0..6 {
+        for j in 0..rows.len() {
+            let up = pass%2 == 0
+            let index = if up { j } else { rows.len()-1-j }
+            pack_row(mut g,mut rows[index].items,up)
+        }
+    }
+    assign_tracks(mut g,rows)
+    assign_ports(mut g)
+    reroute(mut g)
+}
+
+// Sort by the adjacent generation's barycenters and average left and
+// right packing passes. Previous order breaks ties between siblings.
+priv fn pack_row(mut g: Graph, mut items: Vec<RankItem>, up: bool) {
+    for j in 0..items.len() {
+        let id = items[j].id
+        let sum: f32 = 0.0
+        let count: u64 = 0
+        if up {
+            for child in g.links[id].children { sum += g.nodes[child].x; count += 1 }
+        } else {
+            for parent in g.links[id].parents { sum += g.nodes[parent].x; count += 1 }
+        }
+        if count > 0 {
+            if up {
+                for parent in g.links[id].parents { sum += g.nodes[parent].x; count += 1 }
+            } else {
+                for child in g.links[id].children { sum += g.nodes[child].x; count += 1 }
+            }
+        }
+        items[j].target = if count == 0 { g.nodes[id].x } else { sum/count.to_f32() }
+        items[j].order = j
+    }
+    items.sort_by { (a: RankItem,b: RankItem) -> Ordering =>
+        if a.target < b.target || (a.target == b.target && a.order < b.order) { return .Less }
+        if a.target == b.target && a.order == b.order { return .Equal }
+        .Greater
+    }
+    // Bounded adjacent transpositions reduce crossings without quadratic
+    // comparisons between very high-degree families.
+    for _ in 0..6 {
+        let changed = false
+        let i: u64 = 1
+        while i < items.len() {
+            let a = items[i-1].id
+            let b = items[i].id
+            let left = g.links[a]
+            let right = g.links[b]
+            if (left.parents.len()+left.children.len())*(right.parents.len()+right.children.len()) <= 4096 {
+                let gain = inversions(g,left.parents,right.parents)+inversions(g,left.children,right.children)
+                if gain > 0 {
+                    items[i-1].id = b
+                    items[i].id = a
+                    changed = true
+                }
+            }
+            i += 1
+        }
+        if !changed { break }
+    }
+    let right: f32 = -1.0e20
+    for item in items {
+        right = std.num.max(item.target,right+STEP)
+        g.nodes[item.id].x = right
+    }
+    let left: f32 = 1.0e20
+    let j = items.len()
+    while j > 0 {
+        j -= 1
+        left = std.num.min(items[j].target,left-STEP)
+        let id = items[j].id
+        g.nodes[id].x = (g.nodes[id].x+left)*0.5
+    }
+}
+
+priv fn inversions(g: Graph, left: Vec<u64>, right: Vec<u64>) -> i64 {
+    let gain: i64 = 0
+    for a in left {
+        for b in right {
+            if g.nodes[a].x > g.nodes[b].x { gain += 1 }
+            else if g.nodes[a].x < g.nodes[b].x { gain -= 1 }
+        }
+    }
+    gain
+}
+
+@derive(Copy)
+priv struct Camera {
+    x: f32
+    y: f32
+    scale: f32 = 1.0
+}
+
+priv fn fitted(g: Graph, size: ui.Size) -> Camera {
+    let first = g.nodes[g.ids[0]]
+    let left = first.x
+    let right = first.x
+    let top = first.y
+    let bottom = first.y
+    for id in g.ids {
+        let n = g.nodes[id]
+        if n.x < left { left = n.x }
+        if n.x > right { right = n.x }
+        if n.y < top { top = n.y }
+        if n.y > bottom { bottom = n.y }
+    }
+    let sx = (size.w - 48.0) / (right - left + CARD_W)
+    let sy = (size.h - 48.0) / (bottom - top + CARD_H)
+    let scale: f32 = 1.15
+    if sx < scale { scale = sx }
+    if sy < scale { scale = sy }
+    Camera { x: (left + right) * 0.5, y: (top + bottom) * 0.5, scale: scale }
+}
+
+priv fn screen(n: Node, cam: Camera, size: ui.Size) -> ui.Rect {
+    ui.Rect.new(size.w * 0.5 + (n.x - cam.x - CARD_W * 0.5) * cam.scale,
+        size.h * 0.5 + (n.y - cam.y - CARD_H * 0.5) * cam.scale,
+        CARD_W * cam.scale, CARD_H * cam.scale)
+}
+
+priv fn zoom(cam: Camera, factor: f32, dx: f32, dy: f32) -> Camera {
+    let scale = cam.scale * factor
+    if scale > 3.0 { scale = 3.0 }
+    if scale < 0.08 && factor < 1.0 {
+        scale = if cam.scale < 0.08 { cam.scale } else { 0.08 }
+    }
+    let shift = 1.0 / cam.scale - 1.0 / scale
+    Camera { x: cam.x + dx * shift, y: cam.y + dy * shift, scale: scale }
+}
+
+priv fn hit(g: Graph, cam: Camera, size: ui.Size, x: f32, y: f32) -> Option<u64> {
+    let i = g.ids.len()
+    while i > 0 {
+        i -= 1
+        let id = g.ids[i]
+        let r = screen(g.nodes[id], cam, size)
+        if x >= r.x && x <= r.x + r.w && y >= r.y && y <= r.y + r.h {
+            return .Some(id)
+        }
+    }
+    .None
+}

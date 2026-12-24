@@ -1,0 +1,26 @@
+namespace shared
+
+@derive(std.Json)
+pub struct Upload {
+    pub person: str
+    pub name: str
+    pub content: str
+}
+
+pub fn attachment_name(name: str) -> bool {
+    !name.is_empty() && name.len() <= 240 && !name.starts_with(".") &&
+        !relative_media(name).is_empty() && relative_media(name) == name &&
+        !name.contains("/") && !media_type(name).is_empty()
+}
+
+// Stable across a lost response and across local/server UUIDs.
+pub fn upload_id(item: Upload) -> str {
+    std.enc.hex_str(std.crypto.sha256(std.json.encode(item)))
+}
+
+pub fn append_upload(mut tree: Tree, index: u64, item: Upload, uid: str, key: str) {
+    let path = "attachments/$key/${item.name}"
+    let file = MediaFile { reference: item.name.clone(), path: move path, mime: media_type(item.name), content: item.content.clone(), attachment: key.clone() }
+    tree.people[index].media.push(Attachment { object: tree.objects.len(), title: item.name.clone(), context: "" })
+    tree.objects.push(MediaObject { uid: uid.clone(), id: uid.clone(), files: [move file] })
+}

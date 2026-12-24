@@ -1,0 +1,160 @@
+namespace server
+
+@derive(std.Json)
+priv struct Change {
+    revision: u64
+    actor: str
+    id: str
+    name: str
+    details: Option<shared.Details> = .None
+}
+
+@derive(std.Json)
+priv struct Journal {
+    title: str
+    example: bool
+    changes: Vec<Change> = []
+}
+
+
+@derive(std.Json)
+priv struct Snapshot {
+    id: str
+    title: str
+    example: bool
+    revision: u64
+    role: str
+    policy_version: u64
+    sync: bool
+    tree: shared.Tree
+}
+
+@derive(std.Json)
+priv struct ProfileEdit {
+    revision: u64
+    id: str
+    details: shared.Details
+}
+
+@derive(std.Json)
+priv struct Edit {
+    details: Option<shared.Details> = .None
+    revision: u64
+    id: str
+    name: str
+}
+
+priv fn valid_id(id: str) -> bool {
+    if id.len() != 64 { return false }
+    for c in id.chars() {
+        if !(c >= '0' && c <= '9' || c >= 'a' && c <= 'f') { return false }
+    }
+    true
+}
+
+priv fn save(path: str, bytes: [u8]) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let file = std.sys.AtomicFile.create(path, 384)?
+    file.write_all(bytes) catch {
+        e => {
+            file.abort()
+            fail e
+        }
+    }
+    file.commit_durable(.Ordered)?
+}
+
+priv fn read_journal(path: str) -> Option<Journal> needs { std.sys.Fs } {
+    let text = std.sys.Fs.read_text(path) ?? ""
+    let .Ok(log) = try std.json.decode<Journal>(text) else { return .None }
+    .Some(move log)
+}
+
+priv fn own(id: str, user: str) needs { database.Native } fails { std.sys.IoError } {
+    database.exec("INSERT INTO memberships VALUES(?,?,?)", [id.clone(),user.clone(),std.json.encode(shared.Policy { role: "owner" })])?
+}
+
+// Claim the previous single-user store exactly once, in the transaction that
+// creates the first account. Keep the original files for rollback.
+priv fn migrate_legacy(root: str, user: str) needs { Bucket, std.sys.Env, database.Native, std.sys.Clock, std.sys.Random, std.sys.Fs } fails { std.sys.IoError } {
+    for entry in std.sys.Fs.list(root)? {
+        if !entry.name.ends_with(".json") || entry.name.len() != 69 { continue }
+        let hash = entry.name.split(".")[0]
+        if !valid_id(hash) { continue }
+        let .Some(log) = read_journal("$root/$hash.json") else { fail database.error() }
+        let source = std.sys.Fs.read("$root/$hash.source")?
+        if std.enc.hex_str(std.crypto.sha256(source)) != hash { fail database.error() }
+        let tree = shared.import_bytes(source)
+        if !tree.error.is_empty() { fail database.error() }
+        let id = create_import(user,hash,log.title,log.example,mut tree,source)?
+        let revision: u64 = 0
+        let indices: Map<str,u64> = Map.new()
+        for i in 0..tree.people.len() { indices.insert(tree.people[i].id.clone(),i) }
+        for change in log.changes {
+            if change.revision != revision + 1 { fail database.error() }
+            let .Some(i) = indices.lookup(change.id) else { fail database.error() }
+            tree.people[i].editable = true
+            if change.details is .Some(details) {
+                if !shared.update_details(mut tree,i,details).is_empty() { fail database.error() }
+            } else if !shared.rename(mut tree,i,change.name) { fail database.error() }
+            let _ = database.record(id,mut tree.people[i],change.actor,revision,false,change.details.is_some())?
+            revision += 1
+        }
+    }
+}
+
+priv fn library(user: str) -> http.Response needs { database.Native, std.sys.Fs } fails { std.sys.IoError } {
+    // The sample can arrive through desktop publish under any filename.
+    let sample = std.enc.hex_str(std.crypto.sha256(std.sys.Fs.read("apps/web/example.ged")?))
+    let query = "SELECT json_object('id',t.id,'title',t.title,'revision',t.revision,'role',json_extract(m.policy,'$.role'),"
+    query.push("'bundled_example',t.digest=? AND t.owner=m.user,")
+    query.push("'people',CASE WHEN json_extract(m.policy,'$.role') IN ('owner','admin') OR json_extract(m.policy,'$.read.everyone')=1 THEN (SELECT count(*) FROM people WHERE tree=t.id) END) ")
+    query.push("FROM trees t JOIN memberships m ON t.id=m.tree WHERE m.user=? AND t.id NOT IN (SELECT tree FROM archived_trees) ORDER BY t.rowid")
+    json_list(database.rows(query,[sample,user.clone()])?)
+}
+
+priv fn snapshot(id: str, user: User, policy: shared.Policy) -> http.Response needs { database.Native } fails { std.sys.IoError } {
+    let meta = database.info(id)?
+    let tree = shared.project(database.load(id,policy.media || shared.full_access(policy))?,policy,user.display)
+    http.Response.json(200,Snapshot {
+        id: id.clone(), title: meta.title.clone(), revision: meta.revision, example: meta.example,
+        role: policy.role.clone(), policy_version: meta.policy_version, sync: policy.sync || shared.full_access(policy), tree: move tree
+    })
+}
+
+priv fn import_tree(user: User, source: [u8], title: str, example: bool) -> http.Response needs { Bucket, std.sys.Env, database.Native, std.sys.Random, std.sys.Clock } fails { std.sys.IoError } {
+    let hash = std.enc.hex_str(std.crypto.sha256(source))
+    let id = database.existing(user.id,hash)?
+    if id.is_empty() {
+        let tree = shared.import_bytes(source)
+        if !tree.error.is_empty() { return http.Response.text(422,tree.error.clone()) }
+        id = create_import(user.id,hash,title,example,mut tree,source)?
+    }
+    if archived(id)? { return http.Response.text(409,"This tree is archived. Ask a server administrator to restore it.") }
+    snapshot(id,user,shared.Policy { role: "owner" })?
+}
+
+priv fn edit_person(id: str, user: User, policy: shared.Policy, input: Edit) -> http.Response needs { database.Native, std.sys.Random, std.sys.Clock } fails { std.sys.IoError } {
+    let tree = database.load(id,false)?
+    let allowed = shared.full_access(policy)
+    let write = shared.coverage(tree,policy.edit)
+    let read = shared.coverage(tree,policy.read)
+    for i in 0..tree.people.len() {
+        if tree.people[i].uid != input.id && tree.people[i].id != input.id { continue }
+        if !allowed && !((policy.role == "editor" || policy.role == "contributor") && read[i] && write[i]) { return http.Response.status(403) }
+        let revision = database.info(id)?.revision
+        if input.revision != revision { return http.Response.text(409,"Tree changed. Reload before editing again.") }
+        tree.people[i].editable = true
+        if input.details is .Some(d) {
+            let error = shared.update_details(mut tree,i,d)
+            if !error.is_empty() { return http.Response.text(422,move error) }
+        } else if !shared.rename(mut tree,i,input.name) { return http.Response.text(422,"Enter a name up to 200 bytes.") }
+        if policy.role == "contributor" {
+            let version = tree.people[i].version
+            database.exec("INSERT OR REPLACE INTO proposals VALUES(?,?,?,?,?,?)",[database.uuid()?,id.clone(),user.id.clone(),tree.people[i].uid.clone(),"$version",std.json.encode(shared.details(tree.people[i]))])?
+            return http.Response.text(202,"Submitted for review.")
+        }
+        let change = database.record(id,mut tree.people[i],user.id,revision,false,input.details.is_some())?
+        return http.Response.json(200,change)
+    }
+    http.Response.status(403)
+}

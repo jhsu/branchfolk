@@ -1,0 +1,60 @@
+namespace database
+
+test "committed offline edits persist with stable ids and rollback on close" {
+    provide { std.sys.Host, Native } {
+        let temp = std.r#test.TempDir.with_prefix("family-sqlite")?
+        defer temp.close_quiet()
+        begin(temp.path())?
+        migrate("desktop")?
+        let tree = shared.Tree { people: [shared.Person { id: "@A@", name: "陳" }] }
+        let id = create("local", "digest", "Test", false, mut tree)?
+        let uid = tree.people[0].uid.clone()
+        tree.people[0].name = "Lin"
+        let change = record(id, mut tree.people[0], "local", 0, true, true)?
+        commit()?
+        Native.close()
+        begin(temp.path())?
+        defer Native.close()
+        let restored = load(id,true)?
+        assert restored.people[0].uid == uid
+        assert restored.people[0].name == "Lin"
+        assert info(id)?.revision == 1
+        assert one("SELECT operation FROM pending", [])? == change.operation
+        let current = load(id,false)?
+        current.people[0].name = "Rollback"
+        let _ = record(id,mut current.people[0],"local",1,true,true)?
+        Native.close()
+        begin(temp.path())?
+        assert info(id)?.revision == 1
+        assert load(id,false)?.people[0].name == "Lin"
+        assert one("SELECT count(*) FROM pending", [])? == "1"
+    }
+}
+
+test "lineage migration reconstructs links from original bytes without replacing edits" {
+    provide { std.sys.Host, Native } {
+        let temp = std.r#test.TempDir.with_prefix("family-line")?
+        defer temp.close_quiet()
+        begin(temp.path())?
+        defer Native.close()
+        migrate("desktop")?
+        let source = "0 HEAD\n1 GEDC\n2 VERS 7.0\n0 @a@ INDI\n1 SEX M\n0 @b@ INDI\n0 @m@ INDI\n0 @f@ FAM\n1 HUSB @b@\n1 WIFE @m@\n1 CHIL @a@\n0 TRLR"
+        let tree = shared.import_bytes(source)
+        let id = create("local","digest","title",false,mut tree)?
+        preserve(id,source)?
+        tree.people[0].name = "Edited"
+        let op = record(id,mut tree.people[0],"local",0,true,true)?
+        exec("UPDATE people SET record=json_remove(record,'$.sex','$.paternal','$.role_only')",[])?
+        exec("PRAGMA user_version=2",[])?
+        migrate("desktop")?
+        exec("UPDATE people SET record=json_remove(record,'$.maternal')",[])?
+        exec("PRAGMA user_version=3",[])?
+        migrate("desktop")?
+        let updated = load(id,false)?
+        assert updated.people[0].maternal[0] == 2 && updated.people[2].role_only
+        assert updated.people[0].paternal[0] == 1 && updated.people[0].sex == "M"
+        assert updated.people[0].uid == tree.people[0].uid && updated.people[0].name == "Edited"
+        assert one("SELECT operation FROM pending",[])? == op.operation
+        assert info(id)?.revision == 1
+    }
+}

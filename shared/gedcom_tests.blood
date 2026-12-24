@@ -1,0 +1,63 @@
+namespace shared
+
+priv fn fixture(records: str) -> Tree {
+    parse("﻿0 HEAD\r\n1 GEDC\r\n2 VERS 7.0.18\r\n$records\n0 TRLR")
+}
+
+test "links in both directions with forward references and repeated pointers" {
+    let t = fixture("0 @F@ FAM\n1 HUSB @P@\n1 CHIL @C@\n1 CHIL @VOID@\n0 @C@ INDI\n1 FAMC @F@\n1 NAME Zoë /Silva/\n1 BIRT\n2 DATE ABT 1900\n2 PLAC Porto\n1 DEAT\n2 DATE 1980\n0 @P@ INDI\n1 FAMS @F@\n0 @M@ INDI\n1 FAMS @F@")
+    assert t.error.is_empty()
+    assert t.people.len() == 3
+    assert t.people[0].name == "Zoë Silva"
+    assert t.people[0].birth == "ABT 1900"
+    assert t.people[0].birthplace == "Porto"
+    assert t.people[0].death == "1980"
+    assert t.people[0].parents.len() == 2
+    assert t.people[1].children.len() == 1
+    assert t.people[2].children[0] == 0
+    assert t.unresolved == 0
+}
+
+test "missing links and multiple parent families" {
+    let t = fixture("0 @a@ INDI\n1 FAMC @f@\n1 FAMC @g@\n0 @b@ INDI\n0 @c@ INDI\n0 @g@ FAM\n1 WIFE @b@\n0 @f@ FAM\n1 HUSB @c@\n1 WIFE @missing@")
+    assert t.unresolved == 1
+    assert t.people[0].parents.len() == 2
+    assert t.people[0].name == "@a@"
+}
+
+test "reject invalid imports" {
+    assert !parse("").error.is_empty()
+    assert !parse("0 HEAD\n1 GEDC\n2 VERS 5.5.1\n0 @x@ INDI\n0 TRLR").error.is_empty()
+    assert !fixture("0 @a@ INDI\n0 @a@ INDI").error.is_empty()
+    assert !fixture("0 @a@ INDI\n2 NAME Skip").error.is_empty()
+    assert !fixture("0 @a@ FAM").error.is_empty()
+}
+
+test "unreferenced records may omit their identifiers" {
+    let t = fixture("0 INDI\n1 NAME Ada /Fox/\n1 DEAT Y\n1 FAMC @f@\n0 @p@ INDI\n0 @f@ FAM\n1 WIFE @p@")
+    assert t.error.is_empty()
+    assert t.people[0].deceased
+    assert t.people[0].parents[0] == 1
+}
+
+test "family records alone resolve parents even with a cycle" {
+    let t = parse("0 HEAD\n1 GEDC\n2 VERS 7.0\n0 @a@ INDI\n0 @b@ INDI\n0 FAM\n1 HUSB @a@\n1 CHIL @b@\n0 FAM\n1 WIFE @b@\n1 CHIL @a@\n0 TRLR")
+    assert t.people[0].parents[0] == 1
+    assert t.people[1].parents[0] == 0
+}
+
+test "multiple households keep birth, adoptive and foster parents separate" {
+    let t = fixture("0 @c@ INDI\n1 FAMC @b@\n2 PEDI BIRTH\n1 FAMC @a@\n2 PEDI ADOPTED\n1 FAMC @f@\n2 PEDI FOSTER\n1 ADOP\n2 DATE 2015\n2 FAMC @a@\n0 @m@ INDI\n0 @p@ INDI\n0 @q@ INDI\n0 @b@ FAM\n1 WIFE @m@\n0 @a@ FAM\n1 WIFE @p@\n0 @f@ FAM\n1 WIFE @q@")
+    let p = t.people[0]
+    assert p.parents.len() == 3 && p.maternal[0] == 1
+    assert p.adoptive[0] == 2 && p.foster[0] == 3
+    assert p.events.len() == 1 && p.events[0].label == "Adopted"
+}
+
+test "family milestones are interleaved with individual events and link to partners" {
+    let t = fixture("0 @a@ INDI\n1 GRAD\n2 DATE 2001\n1 NATU\n2 DATE 2018\n0 @b@ INDI\n0 @f@ FAM\n1 HUSB @a@\n1 WIFE @b@\n1 MARR\n2 DATE 1 MAY 2005\n2 PLAC Salem\n1 EVEN\n2 TYPE Reunion\n2 DATE 2010")
+    let events = t.people[0].events
+    assert events.len() == 4 && events[1].place == "Salem" && events[1].partners[0] == 1
+    assert events[2].label == "Reunion" && events[3].label == "Naturalized"
+    assert t.people[1].events[0].partners[0] == 0
+}

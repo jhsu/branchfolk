@@ -1,0 +1,180 @@
+namespace server
+
+priv extern service Password {
+    fn hash(password: [u8], mut out: [u8]) -> i32 = "family_password_hash"
+    fn verify(password: [u8], hash: [u8]) -> i32 = "family_password_check"
+}
+
+priv fn schema() needs { database.Native } fails { std.sys.IoError } {
+    database.migrate("server")?
+    database.exec("CREATE TABLE IF NOT EXISTS attachments(object TEXT PRIMARY KEY, tree TEXT REFERENCES trees(id), content TEXT NOT NULL)",[])?
+    database.exec("CREATE TABLE IF NOT EXISTS discarded(object TEXT PRIMARY KEY)",[])?
+    database.exec("CREATE TABLE IF NOT EXISTS users(id TEXT PRIMARY KEY, username TEXT NOT NULL UNIQUE, display TEXT NOT NULL, admin INTEGER NOT NULL DEFAULT 0, created INTEGER DEFAULT(unixepoch()))", [])?
+    database.exec("CREATE TABLE IF NOT EXISTS identities(user TEXT REFERENCES users(id), provider TEXT, subject TEXT, verifier TEXT, PRIMARY KEY(provider,subject), UNIQUE(user,provider))", [])?
+    database.exec("CREATE TABLE IF NOT EXISTS sessions(hash TEXT PRIMARY KEY, user TEXT REFERENCES users(id), expires INTEGER NOT NULL, kind TEXT NOT NULL, created INTEGER DEFAULT(unixepoch()))", [])?
+    database.exec("CREATE TABLE IF NOT EXISTS disabled(user TEXT PRIMARY KEY REFERENCES users(id))", [])?
+    database.exec("CREATE TABLE IF NOT EXISTS approvals(challenge TEXT PRIMARY KEY,user TEXT REFERENCES users(id),expires INTEGER NOT NULL)", [])?
+    database.exec("CREATE TABLE IF NOT EXISTS sync_approvals(challenge TEXT PRIMARY KEY REFERENCES approvals(challenge) ON DELETE CASCADE)", [])?
+    database.exec("CREATE TABLE IF NOT EXISTS attempts(username TEXT PRIMARY KEY, failures INTEGER, until_time INTEGER)", [])?
+    database.exec("CREATE TABLE IF NOT EXISTS archived_trees(tree TEXT PRIMARY KEY REFERENCES trees(id))", [])?
+    database.exec("CREATE TABLE IF NOT EXISTS memberships(tree TEXT REFERENCES trees(id), user TEXT REFERENCES users(id), policy TEXT NOT NULL, PRIMARY KEY(tree,user))", [])?
+    database.exec("CREATE TABLE IF NOT EXISTS invitations(hash TEXT PRIMARY KEY, tree TEXT REFERENCES trees(id), username TEXT, policy TEXT, expires INTEGER, issuer TEXT REFERENCES users(id), UNIQUE(tree,username))", [])?
+    database.exec("CREATE TABLE IF NOT EXISTS proposals(id TEXT PRIMARY KEY, tree TEXT REFERENCES trees(id), author TEXT REFERENCES users(id), person TEXT REFERENCES people(uid), base INTEGER, details TEXT, UNIQUE(tree,author,person))", [])?
+    database.exec("CREATE TABLE IF NOT EXISTS audit(id INTEGER PRIMARY KEY, actor TEXT, action TEXT, tree TEXT, subject TEXT, created INTEGER DEFAULT(unixepoch()))", [])?
+}
+
+priv fn secret() -> str needs { std.sys.Random } fails { std.sys.IoError } {
+    let .Ok(random) = try std.sys.Random.bytes(32) else { fail database.error() }
+    std.enc.hex_str(random)
+}
+
+priv fn digest(value: str) -> str { std.enc.hex_str(std.crypto.sha256(value)) }
+
+priv fn password_hash(password: str) -> str needs { Password } fails { std.sys.IoError } {
+    let buffer = Vec.zeroed_u8(128)
+    let n = Password.hash(password, mut buffer)
+    if n <= 0 { fail database.error() }
+    let .Ok(hash) = try std.text.from_utf8_slice(buffer.view_of()[0..n.to_u64()]) else { fail database.error() }
+    hash
+}
+
+@derive(std.Json)
+priv struct User {
+    id: str
+    username: str
+    display: str
+    admin: bool
+    linked: bool = false
+}
+
+priv fn identity(id: str) -> User needs { database.Native } fails { std.sys.IoError } {
+    database.decode<User>(database.one("SELECT json_object('id',id,'username',username,'display',display,'admin',json(iif(admin,'true','false'))) FROM users WHERE id=?", [id.clone()])?)?
+}
+
+priv fn account_status(move user: User) -> User needs { database.Native } fails { std.sys.IoError } {
+    user.linked = database.one("SELECT 1 FROM sessions WHERE user=? AND kind='sync' AND expires>unixepoch() LIMIT 1",[user.id.clone()])? == "1"
+    user
+}
+
+priv fn session_key(req: http.Request) -> str {
+    let cookie = req.header("Cookie") ?? ""
+    for part in cookie.split(";") {
+        let entry = part.trim()
+        if entry.starts_with("family_session=") { return digest(entry[15..entry.len()]) }
+    }
+    ""
+}
+
+priv fn current(req: http.Request) -> str needs { database.Native } fails { std.sys.IoError } {
+    let bearer = req.bearer() ?? ""
+    if !bearer.is_empty() {
+        if req.route_id() >= 40 && req.route_id() <= 42 {
+            return database.one("SELECT user FROM sessions WHERE hash=? AND expires>unixepoch() AND kind='sync' AND user NOT IN (SELECT user FROM disabled)", [digest(bearer)])?
+        }
+        if req.route_id() != 22 && req.route_id() != 23 { return "" }
+        return database.one("SELECT user FROM sessions WHERE hash=? AND expires>unixepoch() AND kind IN ('device','sync') AND user NOT IN (SELECT user FROM disabled)", [digest(bearer)])?
+    }
+    database.one("SELECT user FROM sessions WHERE hash=? AND expires>unixepoch() AND kind='web' AND user NOT IN (SELECT user FROM disabled)", [session_key(req)])?
+}
+
+// The server validates Host before routing and accepts only HTTPS for the public origin.
+priv fn cookie_value(req: http.Request, key: str, seconds: u64) -> str {
+    let flags = if (req.header("Host") ?? "") == public_host() { "; Secure" } else { "" }
+    "family_session=$key; HttpOnly; SameSite=Strict; Path=/; Max-Age=$seconds$flags"
+}
+
+priv fn session(req: http.Request, user: str) -> http.Response needs { database.Native, std.sys.Random } fails { std.sys.IoError } {
+    let key = secret()?
+    database.exec("DELETE FROM sessions WHERE expires<=unixepoch()", [])?
+    database.exec("INSERT INTO sessions(hash,user,expires,kind) VALUES(?,?,unixepoch()+604800,'web')", [digest(key),user.clone()])?
+    http.Response.json(200, account_status(identity(user)?)?).with_header("Set-Cookie", cookie_value(req,key,604800))
+}
+
+priv fn valid_user(value: str) -> bool {
+    if value.len() < 3 || value.len() > 64 { return false }
+    for c in value.chars() {
+        if !(c >= 'a' && c <= 'z' || c >= '0' && c <= '9' || c == '-' || c == '_' || c == '.' || c == '@') { return false }
+    }
+    true
+}
+
+priv fn first_run() -> bool needs { database.Native } fails { std.sys.IoError } {
+    database.one("SELECT count(*) FROM users", [])? == "0"
+}
+
+priv fn setup_code(root: str) -> str needs { std.sys.Fs, std.sys.Env, std.sys.Random } fails { std.sys.IoError } {
+    let configured = std.sys.Env.var("FAMILY_SETUP_CODE") ?? ""
+    if configured.len() >= 20 { return configured }
+    let path = "$root/setup-code"
+    if !std.sys.Fs.exists(path)? { save(path, secret()?)? }
+    let value = std.sys.Fs.read_text(path) ?? ""
+    if value.len() < 20 { fail database.error() }
+    value
+}
+
+@derive(std.Json)
+priv struct Credentials {
+    username: str
+    password: str
+    code: str = ""
+}
+
+priv fn login(req: http.Request, root: str, register: bool) -> http.Response needs { Bucket, Password, database.Native, std.sys.Random, std.sys.Clock, std.sys.Env, std.sys.Fs } fails { std.sys.IoError } {
+    let .Ok(input) = try req.json<Credentials>() else { return http.Response.status(400) }
+    let name = std.text.lower(input.username.trim())
+    if !valid_user(name) { return http.Response.text(400, "Use 3–64 letters, numbers, @, dot, dash or underscore.") }
+    let user = database.one("SELECT id FROM users WHERE username=?", [name.clone()])?
+    let first = first_run()?
+    if register {
+        if input.password.len() < 12 || input.password.len() > 512 { return http.Response.text(400, "Use a password of 12–512 bytes.") }
+        let code = input.code.trim()
+        if first {
+            if setup_code(root)? != code { return http.Response.text(403, "Incorrect setup code.") }
+        } else if database.one("SELECT username FROM invitations WHERE tree NOT IN (SELECT tree FROM archived_trees) AND hash=? AND expires>unixepoch()", [digest(code)])? != name {
+            return http.Response.text(403, "Invitation invalid or expired for this username.")
+        }
+        if !user.is_empty() { return http.Response.text(409, "Sign in to your existing account to accept this invitation.") }
+        user = database.uuid()?
+        database.exec("INSERT INTO users(id,username,display,admin) VALUES(?,?,?,?)", [user.clone(),name.clone(),name.clone(),if first { "1" } else { "0" }])?
+        database.exec("INSERT INTO identities VALUES(?,'local',?,?)", [user.clone(),name.clone(),password_hash(input.password)?])?
+        if first { migrate_legacy(root,user)? }
+        else { accept(user,name,code)? }
+    } else {
+        if database.one("SELECT 1 FROM attempts WHERE username=? AND failures>=8 AND until_time>unixepoch()", [name.clone()])? == "1" {
+            return http.Response.text(429,"Try again in 5 minutes.")
+        }
+        let hash = database.one("SELECT verifier FROM identities WHERE user=? AND provider='local'", [user.clone()])?
+        if hash.is_empty() || Password.verify(input.password, hash) != 1 {
+            if hash.is_empty() { let _ = password_hash("unused login padding")? }
+            database.exec("DELETE FROM attempts WHERE until_time<=unixepoch()", [])?
+            database.exec("INSERT INTO attempts VALUES(?,1,unixepoch()+300) ON CONFLICT(username) DO UPDATE SET failures=failures+1", [name.clone()])?
+            return http.Response.text(401,"Incorrect username or password.")
+        }
+        if database.one("SELECT user FROM disabled WHERE user=?", [user.clone()])? != "" { return http.Response.status(403) }
+        database.exec("DELETE FROM attempts WHERE username=?", [name.clone()])?
+    }
+    database.exec("DELETE FROM sessions WHERE hash=?", [session_key(req)])?
+    session(req,user)?
+}
+
+@derive(std.Json)
+priv struct Settings {
+    display: str
+    current_password: str
+    new_password: str
+}
+
+priv fn settings(req: http.Request, user: str) -> http.Response needs { Password, database.Native, std.sys.Random } fails { std.sys.IoError } {
+    let .Ok(input) = try req.json<Settings>() else { return http.Response.status(400) }
+    let display = input.display.trim()
+    if display.is_empty() || display.len() > 80 { return http.Response.text(400,"Use a display name up to 80 bytes.") }
+    if !input.new_password.is_empty() {
+        if input.new_password.len() < 12 || input.new_password.len() > 512 { return http.Response.text(400,"Use a password of 12–512 bytes.") }
+        let hash = database.one("SELECT verifier FROM identities WHERE user=? AND provider='local'", [user.clone()])?
+        if Password.verify(input.current_password,hash) != 1 { return http.Response.text(403,"Incorrect current password.") }
+        database.exec("UPDATE identities SET verifier=? WHERE user=? AND provider='local'", [password_hash(input.new_password)?,user.clone()])?
+    }
+    database.exec("UPDATE users SET display=? WHERE id=?", [display,user.clone()])?
+    revoke_all(user)?
+    session(req,user)?
+}

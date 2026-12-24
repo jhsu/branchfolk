@@ -1,0 +1,166 @@
+namespace desktop
+
+priv extern service Device {
+    fn start(origin: [u8], account: [u8], title: [u8], action: u64, body: [u8]) -> i32 = "family_transfer_start"
+    fn result(mut out: [u8]) -> i32 = "family_transfer_result"
+    fn step() -> i32 = "family_device_step"
+    fn status() -> i32 = "family_device_status"
+    fn connect(server: [u8], proof: [u8], action: u64, mut out: [u8]) -> i32 = "family_device"
+}
+
+priv struct Connection {
+    server: str = "http://127.0.0.1:3070"
+    verifier: str = ""
+    attempt: u64 = 0
+    deadline: u64 = 0
+    notice: str = ""
+    account: str = ""
+    user: str = ""
+    offline: bool = false
+    temporary: bool = false
+}
+
+@derive(std.Json)
+priv struct RemoteUser { username: str, id: str }
+
+priv fn valid_origin(server: str) -> bool {
+    if server.len() > 255 || server.contains("..") { return false }
+    if server.starts_with("http://127.0.0.1:") {
+        let port = std.num.parse_u64(server[17..server.len()]) ?? 0
+        return port > 0 && port <= 65535
+    }
+    if !server.starts_with("https://") || server.len() <= 8 { return false }
+    let parts = server[8..server.len()].clone().split(":")
+    if parts.len() > 2 || parts[0].is_empty() { return false }
+    if parts.len() == 2 {
+        let port = std.num.parse_u64(parts[1]) ?? 0
+        if port == 0 || port > 65535 { return false }
+    }
+    for c in server[8..server.len()].chars() {
+        if !(c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '.' || c == '-' || c == ':') { return false }
+    }
+    true
+}
+
+priv fn stop_link(mut c: Connection, message: str) needs { Device } {
+    if !c.verifier.is_empty() {
+        let unused = Vec.zeroed_u8(1)
+        let _ = Device.connect(c.server,c.verifier,3,mut unused)
+    }
+    c.verifier = ""
+    c.notice = message.clone()
+}
+
+priv fn check_link(mut c: Connection, attempt: u64, mut cmds: ui.Cmds<Msg>) needs { Device, std.sys.Clock } {
+    if c.verifier.is_empty() || c.attempt != attempt { return }
+    if std.sys.Clock.now() >= c.deadline {
+        stop_link(mut c,"Link expired. Start again.")
+        return
+    }
+    let result = Vec.zeroed_u8(4096)
+    let size = Device.connect(c.server,c.verifier,1,mut result)
+    handle_exchange(mut c,attempt,size,result,mut cmds)
+}
+
+priv fn handle_exchange(mut c: Connection, attempt: u64, size: i32, result: [u8], mut cmds: ui.Cmds<Msg>) needs { Device } {
+    if size == -5 {
+        cmds.after(std.time.millis(150),.CheckLink(attempt))
+    } else if size == -4 {
+        cmds.after(std.time.millis(1000),.CheckLink(attempt))
+    } else if size == -2 {
+        stop_link(mut c,"Could not complete login.")
+    } else if size < 0 {
+        stop_link(mut c,"Could not reach server. Link again.")
+    } else {
+        let text = std.text.from_utf8_slice(result[0..size.to_u64()]) ?? ""
+        stop_link(mut c,"")
+        read_account(mut c,text)
+        if !c.account.is_empty() { save_status(mut c,Device.status(),Device.step()) }
+    }
+}
+
+priv fn save_status(mut c: Connection, code: i32, step: i32) {
+    c.temporary = code != 0
+    c.notice = if code == 0 { "" }
+        else if code == -25308 && step == 5 { "Session only · Relaunch via apps/desktop/run.sh" }
+        else if code == -25308 {
+            let reason = if step == 4 { "Unlock Keychain" } else if step == 3 { "Check default Keychain" }
+                else if step == 2 { "Keychain update blocked" } else { "Keychain add blocked" }
+            "Session only · $reason ($code)"
+        }
+        else if code == -25293 || code == -128 { "Session only · Keychain denied ($code)" }
+        else { "Session only · Keychain error $code" }
+}
+
+priv fn read_account(mut c: Connection, text: str) {
+    let .Ok(user) = try std.json.decode<RemoteUser>(text) else { c.notice = "Invalid account"; return }
+    c.account = user.username.clone()
+    c.user = user.id.clone()
+    c.offline = false
+}
+
+priv fn connection_action(mut c: Connection, action: u64, mut cmds: ui.Cmds<Msg>) needs { Device, std.sys.Process, std.sys.Random, std.sys.Clock } {
+    if !valid_origin(c.server) { c.notice = "Invalid FAMILY_SERVER origin"; return }
+    if action == 3 { stop_link(mut c,""); return }
+    if !c.verifier.is_empty() { return }
+    if action == 4 {
+        let .Ok(random) = try std.sys.Random.bytes(32) else { c.notice = "No secure randomness"; return }
+        c.verifier = std.enc.hex_str(random)
+        let challenge = std.enc.hex_str(std.crypto.sha256(c.verifier))
+        let command = std.sys.command("/usr/bin/open")
+        std.sys.arg(mut command,"${c.server}/#link=$challenge")
+        let opened: Option<std.sys.Output> = try std.sys.Process.run(command)
+        if opened.is_none() { c.notice = "Cannot open browser"; c.verifier = ""; return }
+        c.attempt += 1
+        c.deadline = std.sys.Clock.now() + 180000000000
+        c.notice = "Confirm ${challenge[0..12]} in browser"
+        cmds.after(std.time.millis(500),.CheckLink(c.attempt))
+        return
+    }
+    let result = Vec.zeroed_u8(4096)
+    let size = Device.connect(c.server,c.verifier,action,mut result)
+    if action == 5 {
+        save_status(mut c,Device.status(),Device.step())
+        return
+    }
+    if action == 2 { c.user = ""; c.account = ""; c.verifier = ""; c.temporary = false }
+    if size == -2 {
+        let code = Device.status()
+        c.notice = if code == -25300 { "No saved login" } else { "Keychain error $code" }
+        return
+    }
+    if size == -6 { c.offline = true; c.notice = "Server offline"; return }
+    c.offline = false
+    if size == -3 { c.notice = "Local login removed. Revoke on web."; return }
+    if size < 0 { c.notice = "Connection failed or approval expired"; return }
+    c.notice = ""
+    c.verifier = ""
+    if action == 2 { return }
+    let text = std.text.from_utf8_slice(result.view_of()[0..size.to_u64()]) ?? ""
+    read_account(mut c,text)
+}
+
+priv fn connection_icon(c: Connection, busy: bool, mut v: ui.View<Msg>) {
+    let mint = ui.Color.from_rgb(0x81e4bc,1.0)
+    if busy { ui.kit.spinner(mut v,"transfer",18.0,mint) }
+    else if !c.account.is_empty() {
+        v.system_symbol("linked","link",22.0,17.0,2,.Color { color: mint })
+    }
+}
+
+priv fn connection_bar(c: Connection, busy: bool, mut v: ui.View<Msg>, muted: ui.StyleId) {
+    if !c.notice.is_empty() { v.text("connection",c.notice,muted) }
+    if !c.verifier.is_empty() {
+        v.button("cancel","Cancel",.Connect(3))
+    } else if !c.account.is_empty() {
+        v.row("identity",ui.Box { w: .Hug, gap: 6.0, align: .Center }) { mut v =>
+            connection_icon(c,busy,mut v)
+            v.button("account","Linked: ${c.account}  ·  Trees",.Manage)
+        }
+        if c.temporary { v.button("retry-save","Retry save",.Connect(5)) }
+        v.button("logout","Disconnect",.Connect(2))
+    } else {
+        v.button("connect","Link account",.Connect(4))
+        v.button("resume","Use saved login",.Connect(0))
+    }
+}

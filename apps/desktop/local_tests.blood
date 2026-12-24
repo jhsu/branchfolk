@@ -1,0 +1,90 @@
+namespace desktop
+
+test "desktop reopens SQLite edits without source and queues one operation per save" {
+    provide { std.sys.Host, database.Native } {
+        let temp = std.r#test.TempDir.with_prefix("family-local")?
+        defer temp.close_quiet()
+        let path = std.path.join(temp.path(),"test.ged")
+        std.sys.write_text(path, "0 HEAD\n1 GEDC\n2 VERS 7.0\n0 @i@ INDI\n1 NAME Ava\n0 TRLR")?
+        let a = open_local(temp.path(), "", path, "")?
+        let b = open_local(temp.path(), "", path, "")?
+        assert a.local.id == b.local.id
+        begin_edit(mut a)
+        a.draft.name = "Ava 新"
+        assert save_local(mut a)?.is_empty()
+        begin_edit(mut b)
+        b.draft.name = "Stale"
+        assert !save_local(mut b)?.is_empty()
+        let c = open_local(temp.path(),"","missing.ged",a.local.id)?
+        assert c.tree.people[0].name == "Ava 新"
+        assert c.local.pending == 1
+        assert c.tree.people[0].uid == a.tree.people[0].uid
+        assert c.tree.people[0].version == 1
+    }
+}
+
+test "account links require a secure origin or local IPv4 loopback" {
+    assert valid_origin("http://127.0.0.1:3070")
+    assert valid_origin("https://family.example.org")
+    assert !valid_origin("http://family.example.org")
+    assert !valid_origin("http://127.0.0.1:3070/path")
+    assert !valid_origin("https://foo@example.org")
+    assert !valid_origin("https://example.org/path")
+}
+
+test "an explicitly linked original sends pending edits once and retains its local identifiers" {
+    provide { std.sys.Host, database.Native } {
+        let temp = std.r#test.TempDir.with_prefix("family-link")?
+        defer temp.close_quiet()
+        let path = std.path.join(temp.path(),"test.ged")
+        std.sys.write_text(path,"0 HEAD\n1 GEDC\n2 VERS 7.0\n0 @i@ INDI\n1 NAME Ava\n0 TRLR")?
+        let s = open_local(temp.path(),"",path,"")?
+        s.connection.user = "owner"
+        let original = s.tree.people[0].uid.clone()
+        begin_edit(mut s)
+        s.draft.name = "Edited"
+        assert save_local(mut s)?.is_empty()
+        let remote = shared.Remote { id: "tree", role: "owner", title: "Ava", digest: s.local.digest.clone(), count: 1 }
+        choices(mut s,shared.Catalog { account: "owner",trees: [remote] },true)?
+        let row = s.picker.choices[0].clone()
+        assert row.local == s.local.id && !row.link && !row.selected
+        database.begin(temp.path())?
+        {
+            defer database.Native.close()
+            assert prepare_pull(mut row,"owner")?.edits.is_empty()
+            row.link = true
+            let input = prepare_pull(mut row,"owner")?
+            assert input.edits.len() == 1 && input.edits[0].base.name == "Ava"
+            let replica = shared.Replica { id: "tree",tree: s.tree.clone(), role: "owner",revision: 1 }
+            replica.tree.bundled = true
+            replica.tree.people[0].uid = "server"
+            apply_pull(mut row,replica,profile_key(s))?
+        }
+        let reopened = open_copy(s,row.key)?
+        assert reopened.local.pending == 0 && reopened.tree.people[0].uid == original
+        assert reopened.tree.people[0].name == "Edited"
+        s.connection.user = "other"
+        assert (try open_copy(s,row.key)).is_err()
+    }
+}
+
+test "linking offers creation only for a new local original" {
+    provide { std.sys.Host, database.Native } {
+        let temp = std.r#test.TempDir.with_prefix("family-create")?
+        defer temp.close_quiet()
+        let path = std.path.join(temp.path(),"test.ged")
+        std.sys.write_text(path,"0 HEAD\n1 GEDC\n2 VERS 7.0\n0 @i@ INDI\n1 NAME Ava\n0 TRLR")?
+        let s = open_local(temp.path(),"",path,"")?
+        s.connection.user = "owner"
+        let catalog = shared.Catalog { account: "owner" }
+        choices(mut s,catalog,true)?
+        assert s.picker.can_publish && can_create(s.picker.locals[0])
+        catalog.archived_digests.push(s.local.digest.clone())
+        choices(mut s,catalog,true)?
+        assert s.picker.locals[0].archived && !can_create(s.picker.locals[0])
+        catalog.archived_digests.clear()
+        catalog.trees.push(shared.Remote { id: "a", title: "Ava", count: 1, role: "owner", digest: s.local.digest.clone() })
+        choices(mut s,catalog,true)?
+        assert s.picker.locals[0].matching && !can_create(s.picker.locals[0])
+    }
+}

@@ -1,0 +1,206 @@
+namespace desktop
+
+priv fn sample() -> shared.Tree {
+    shared.parse("0 HEAD\n1 GEDC\n2 VERS 7.0\n0 @a@ INDI\n1 NAME Ava\n0 @b@ INDI\n1 NAME Ben\n0 @c@ INDI\n0 @d@ INDI\n0 @f@ FAM\n1 CHIL @a@\n1 HUSB @b@\n1 WIFE @c@\n0 TRLR")
+}
+
+test "connected layout, fit and pointer zoom" {
+    let tree = sample()
+    let g = layout(tree, 0)
+    assert g.ids.len() == 3
+    assert !g.nodes[3].placed
+    assert g.nodes[1].y < g.nodes[0].y
+    assert g.nodes[1].y == g.nodes[2].y
+    assert g.nodes[2].x - g.nodes[1].x >= CARD_W
+    let size = ui.Size { w: 800.0, h: 600.0 }
+    let cam = fitted(g, size)
+    let a = screen(g.nodes[1], cam, size)
+    let z = zoom(cam, 1.25, a.x - 400.0, a.y - 300.0)
+    let b = screen(g.nodes[1], z, size)
+    assert (a.x - b.x).abs() < 0.01
+    assert (a.y - b.y).abs() < 0.01
+    assert hit(g, cam, size, a.x + 2.0, a.y + 2.0) is .Some(1)
+}
+
+priv fn dispatch(mut s: State, move msg: Msg, move commands: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+    update(mut s, move msg, mut commands)
+    commands
+}
+
+test "native canvas receives drag, selection and wheel events" {
+    let s = initial(sample())
+    let sh = ui.Window.headless(.Dark)
+    let w = ui.Scene.open<Msg>(128, 1220.0, 820.0)
+    w.prefer(.Instant)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+    let .Some(box) = w.rect_of(ui.key("window").child("root").child("body").child("tree")) else { assert false; return }
+    let size = ui.Size { w: box.w, h: box.h }
+    let cam = fitted(s.graph, size)
+    let r = screen(s.graph.nodes[1], cam, size)
+    let x = box.x + r.x + 30.0
+    let y = box.y + r.y + 30.0
+    w.input_with(mut s, .Down { x: x, y: y }, draw, dispatch)
+    assert s.drag.is_some()
+    w.input_with(mut s, .Up { x: x, y: y }, draw, dispatch)
+    assert s.focus == 1
+    assert s.panel && !s.directory
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+    let side = ui.key("window").child("root").child("body").child("side")
+    assert w.rect_of(side).is_some()
+    let x2 = box.x + (box.w - 300.0) * 0.5
+    let y2 = box.y + box.h * 0.5
+    let old = s.graph.nodes[1].x
+    w.input_with(mut s, .Down { x: x2, y: y2 }, draw, dispatch)
+    w.input_with(mut s, .Move { x: x2 + 30.0, y: y2 }, draw, dispatch)
+    w.input_with(mut s, .Up { x: x2 + 30.0, y: y2 }, draw, dispatch)
+    assert s.graph.nodes[1].x > old
+    w.input_with(mut s, .Wheel { x: x2, y: y2, dy: -20.0 }, draw, dispatch)
+    let after = s.camera ?? cam
+    assert after.scale > 1.0
+    w.input_with(mut s, .Down { x: box.x + 8.0, y: box.y + 8.0 }, draw, dispatch)
+    w.input_with(mut s, .Move { x: box.x + 60.0, y: box.y + 8.0 }, draw, dispatch)
+    w.input_with(mut s, .Up { x: box.x + 60.0, y: box.y + 8.0 }, draw, dispatch)
+    assert (s.camera ?? cam).x < after.x
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+    let .Some(close) = w.rect_of(side.child("heading").child("close")) else { assert false; return }
+    w.input_with(mut s, .Down { x: close.x + 5.0, y: close.y + 5.0 }, draw, dispatch)
+    w.input_with(mut s, .Up { x: close.x + 5.0, y: close.y + 5.0 }, draw, dispatch)
+    assert !s.panel && s.focus == 1
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+    assert w.rect_of(side).is_none()
+    let .Some(details) = w.rect_of(ui.key("window").child("root").child("bar").child("details")) else { assert false; return }
+    w.input_with(mut s, .Down { x: details.x + 5.0, y: details.y + 5.0 }, draw, dispatch)
+    w.input_with(mut s, .Up { x: details.x + 5.0, y: details.y + 5.0 }, draw, dispatch)
+    assert s.panel && s.focus == 1
+}
+
+test "directory spans disconnected branches and history restores the family" {
+    let s = initial(sample())
+    filter_directory(mut s, "BEN")
+    assert s.matches.len() == 1
+    assert s.matches[0] == 1
+    filter_directory(mut s, "@d@")
+    assert s.matches[0] == 3
+    select_person(mut s, 3, true, true)
+    assert s.graph.ids.len() == 1
+    assert s.focus == 3
+    let previous = s.history.pop() ?? 99
+    assert previous == 0
+    select_person(mut s, previous, false, true)
+    assert s.graph.ids.len() == 3
+    assert s.focus == 0
+}
+
+test "deep imports open at readable zoom and cycles terminate" {
+    let records = "0 HEAD\n1 GEDC\n2 VERS 7.0\n"
+    for i in 0..100 {
+        records.push("0 @I$i@ INDI\n0 @F$i@ FAM\n1 CHIL @I$i@\n1 HUSB @I${(i + 1) % 100}@\n")
+    }
+    records.push("0 TRLR\n")
+    let s = initial(shared.parse(records))
+    assert s.graph.ids.len() == 100
+    assert s.camera.is_some()
+    let overview = fitted(s.graph, ui.Size { w: 960.0, h: 728.0 })
+    assert overview.scale < 0.1
+}
+
+test "orthogonal arrows reroute when an unrelated card moves into a link" {
+    let g = layout(sample(),0)
+    g.nodes[0].y = 300.0
+    g.nodes[0].moved = true
+    g.nodes[2].x = g.nodes[1].x
+    g.nodes[2].y = 0.0
+    g.nodes[2].moved = true
+    reroute(mut g)
+    assert g.paths.len() == 2
+    for path in g.paths {
+        let last = path.points[path.points.len()-1]
+        assert last.y == g.nodes[0].y-CARD_H*0.5
+        for j in 1..path.points.len() {
+            let a = path.points[j-1]
+            let b = path.points[j]
+            assert a.x == b.x || a.y == b.y
+            if path.parent == 1 { assert unobstructed(a,b,[g.nodes[2]]) }
+        }
+    }
+}
+
+test "long edges avoid the intervening generation" {
+    let t = shared.Tree { people: [
+        shared.Person { id: "a", parents: [1,2] },
+        shared.Person { id: "b", parents: [2], children: [0] },
+        shared.Person { id: "c", children: [0,1] }
+    ] }
+    let g = layout(t,0)
+    assert g.paths.len() == 3
+    for path in g.paths {
+        assert g.nodes[path.parent].y < g.nodes[path.child].y
+        if path.parent == 2 && path.child == 0 {
+            for j in 1..path.points.len() { assert unobstructed(path.points[j-1],path.points[j],[g.nodes[1]]) }
+        }
+    }
+}
+
+test "siblings retain a shared exit separate from another household" {
+    let t = shared.parse("0 HEAD\n1 GEDC\n2 VERS 7.0\n0 @a@ INDI\n0 @b@ INDI\n0 @c@ INDI\n0 @d@ INDI\n0 @e@ INDI\n0 @f@ INDI\n0 @u@ FAM\n1 HUSB @a@\n1 WIFE @b@\n1 CHIL @d@\n1 CHIL @e@\n0 @v@ FAM\n1 HUSB @a@\n1 WIFE @c@\n1 CHIL @f@\n0 TRLR")
+    let g = layout(t,0)
+    assert g.nodes[3].lane == g.nodes[4].lane && g.nodes[5].lane != g.nodes[3].lane
+    assert g.links[0].ports.lookup(3) == g.links[0].ports.lookup(4)
+    assert g.links[0].ports.lookup(3) != g.links[0].ports.lookup(5)
+}
+
+test "native fan selects on click, recenters on double click and preserves the tree" {
+    let s = initial(sample())
+    s.graph.nodes[1].x = -400.0
+    switch_view(mut s,true)
+    assert s.fan.len() == 3 && s.fan[0].id == 0
+    let sh = ui.Window.headless(.Dark)
+    let w = ui.Scene.open<Msg>(256,1220.0,820.0)
+    w.prefer(.Instant)
+    let _ = w.step_with(s,mut sh,ui.OutlineText {},draw)
+    let .Some(box) = w.rect_of(ui.key("window").child("root").child("body").child("tree")) else { assert false; return }
+    let cam = view_camera(s,ui.Size { w: box.w,h: box.h })
+    let x = box.x+box.w*0.5-160.0*cam.scale
+    let y = box.y+box.h*0.5
+    for i in 0..2 {
+        w.input_with(mut s,.Down { x: x,y: y },draw,dispatch)
+        w.input_with(mut s,.Up { x: x,y: y },draw,dispatch)
+        assert s.focus == 1
+        if i == 0 { assert s.fan[0].id == 0 && s.history.is_empty() }
+        let _ = w.step_with(s,mut sh,ui.OutlineText {},draw)
+    }
+    assert s.fan.len() == 2 && s.fan[0].id == 1
+    assert s.fan[1].down && s.fan[1].id == 0
+    assert (s.history.pop() ?? 99) == 0
+    switch_view(mut s,false)
+    assert s.fan.is_empty() && s.graph.nodes[1].x == -400.0
+    switch_view(mut s,true)
+    assert s.fan[0].id == 1
+    let cx = box.x+box.w*0.5
+    let cy = box.y+box.h*0.5+160.0*cam.scale
+    for i in 0..2 {
+        let _ = w.step_with(s,mut sh,ui.OutlineText {},draw)
+        w.input_with(mut s,.Down { x: cx,y: cy },draw,dispatch)
+        w.input_with(mut s,.Up { x: cx,y: cy },draw,dispatch)
+        assert s.focus == 0
+        if i == 0 { assert s.fan[0].id == 1 }
+    }
+    assert s.fan[0].id == 0 && (s.history.pop() ?? 99) == 1
+}
+
+test "fan separators do not select a relative" {
+    let s = initial(shared.Tree { people: [
+        shared.Person { id: "a", parents: [1,2], children: [3,4,5] },
+        shared.Person { id: "b", children: [0] }, shared.Person { id: "c", children: [0] },
+        shared.Person { id: "d", parents: [0] }, shared.Person { id: "e", parents: [0] },
+        shared.Person { id: "f", parents: [0] }
+    ] })
+    switch_view(mut s,true)
+    let size = ui.Size { w: 800.0,h: 600.0 }
+    let cam = Camera { x: 0.0,y: 0.0 }
+    for x in [240.0f32,560.0f32] {
+        assert fan_hit(s.fan,cam,size,x,345.0).is_none()
+        assert fan_hit(s.fan,cam,size,x,300.0).is_some()
+        assert fan_hit(s.fan,cam,size,x,390.0).is_some()
+    }
+}

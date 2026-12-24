@@ -1,0 +1,265 @@
+namespace desktop
+
+priv struct Route {
+    parent: u64
+    child: u64
+    points: Vec<ui.canvas.Pt>
+}
+
+priv const CLEAR_X: f32 = CARD_W*0.5+10.0
+priv const CLEAR_Y: f32 = CARD_H*0.5+10.0
+
+priv struct Span {
+    left: f32
+    right: f32
+    children: Vec<u64> = []
+}
+
+// Reserve the complete sibling span before reusing a track. Groups may
+// interleave when siblings have partners or children in different branches.
+priv fn assign_tracks(mut g: Graph, rows: Vec<Layer>) {
+    for row in rows {
+        let spans: Vec<Span> = []
+        let families: Map<str,u64> = Map.new()
+        for item in row.items {
+            let id = item.id
+            if g.links[id].parents.is_empty() { continue }
+            let lo = g.nodes[id].x
+            let hi = lo
+            let key = ""
+            let parents = g.links[id].parents.clone()
+            parents.sort()
+            for parent in parents {
+                key.push("$parent,")
+                lo = std.num.min(lo,g.nodes[parent].x)
+                hi = std.num.max(hi,g.nodes[parent].x)
+            }
+            g.links[id].family = key.clone()
+            let index = families.lookup(key) ?? spans.len()
+            if index == spans.len() {
+                families.insert(move key,index)
+                spans.push(Span { left: lo, right: hi })
+            }
+            spans[index].left = std.num.min(spans[index].left,lo)
+            spans[index].right = std.num.max(spans[index].right,hi)
+            spans[index].children.push(id)
+        }
+        spans.sort_by { (a: Span,b: Span) -> Ordering =>
+            if a.left < b.left || (a.left == b.left && a.right < b.right) { return .Less }
+            if a.left == b.left && a.right == b.right { return .Equal }
+            .Greater
+        }
+        let ends: Vec<f32> = []
+        let slots: Vec<u64> = []
+        for span in spans {
+            let slot = ends.len()
+            for i in 0..ends.len() {
+                if ends[i]+16.0 < span.left { slot = i; break }
+            }
+            if slot == ends.len() { ends.push(span.right) }
+            else { ends[slot] = span.right }
+            slots.push(slot)
+        }
+        let count = ends.len().to_f32()
+        let gap = std.num.min(18.0,68.0/std.num.max(1.0,count-1.0))
+        for i in 0..spans.len() {
+            let lane = (slots[i].to_f32()-(count-1.0)*0.5)*gap
+            for id in spans[i].children { g.nodes[id].lane = lane }
+        }
+    }
+}
+
+priv fn assign_ports(mut g: Graph) {
+    for id in g.ids {
+        let children: Vec<RankItem> = []
+        for child in g.links[id].children {
+            children.push(RankItem { id: child, target: g.nodes[child].x })
+        }
+        if children.len() < 2 { continue }
+        children.sort_by { (a: RankItem,b: RankItem) -> Ordering =>
+            if a.target < b.target { .Less } else if a.target > b.target { .Greater } else { .Equal }
+        }
+        let ports: Map<str,u64> = Map.new()
+        for child in children {
+            let key = g.links[child.id].family.clone()
+            if !ports.contains(key) { ports.insert(move key,ports.len()) }
+        }
+        let count = ports.len().to_f32()
+        let spacing = std.num.min(32.0,160.0/count)
+        for child in children {
+            let index = ports.lookup(g.links[child.id].family) ?? 0
+            g.links[id].ports.insert(child.id,(index.to_f32()-(count-1.0)*0.5)*spacing)
+        }
+    }
+}
+
+priv fn unobstructed(a: ui.canvas.Pt, b: ui.canvas.Pt, boxes: Vec<Node>) -> bool {
+    let left = std.num.min(a.x,b.x)
+    let right = std.num.max(a.x,b.x)
+    let top = std.num.min(a.y,b.y)
+    let bottom = std.num.max(a.y,b.y)
+    for n in boxes {
+        if left < n.x+CLEAR_X && right > n.x-CLEAR_X &&
+            top < n.y+CLEAR_Y && bottom > n.y-CLEAR_Y { return false }
+    }
+    true
+}
+
+priv fn coordinates(mut values: Vec<f32>) -> Vec<f32> {
+    values.sort_by { (a: f32,b: f32) -> Ordering =>
+        if a < b { .Less } else if a > b { .Greater } else { .Equal }
+    }
+    let result: Vec<f32> = []
+    for value in values {
+        if result.is_empty() || result[result.len()-1] != value { result.push(value) }
+    }
+    result
+}
+
+priv fn coordinate(values: Vec<f32>, value: f32) -> u64 {
+    for i in 0..values.len() { if values[i] == value { return i } }
+    0
+}
+
+// Grid lines pass through the ports and obstacle boundaries. Walk whole
+// visible runs in one step, so the first solution minimizes bend count.
+priv fn detour(a: ui.canvas.Pt, b: ui.canvas.Pt, boxes: Vec<Node>) -> Vec<ui.canvas.Pt> {
+    // Try a single bypass first, including for very deep pedigrees.
+    let left = a.x
+    let right = a.x
+    for n in boxes {
+        left = std.num.min(left,n.x-CLEAR_X)
+        right = std.num.max(right,n.x+CLEAR_X)
+    }
+    let closer = (a.x-left).abs()+(b.x-left).abs() <= (a.x-right).abs()+(b.x-right).abs()
+    for first in [true,false] {
+        let side = if closer == first { left } else { right }
+        let u = ui.canvas.Pt.new(side,a.y)
+        let v = ui.canvas.Pt.new(side,b.y)
+        if unobstructed(a,u,boxes) && unobstructed(v,b,boxes) { return [a,u,v,b] }
+    }
+    let xs: Vec<f32> = [a.x,b.x]
+    let ys: Vec<f32> = [a.y,b.y]
+    for n in boxes {
+        xs.push(n.x-CLEAR_X)
+        xs.push(n.x+CLEAR_X)
+        ys.push(n.y-CLEAR_Y)
+        ys.push(n.y+CLEAR_Y)
+    }
+    let x = coordinates(mut xs)
+    let y = coordinates(mut ys)
+    let w = x.len()
+    let start = coordinate(y,a.y)*w+coordinate(x,a.x)
+    let end = coordinate(y,b.y)*w+coordinate(x,b.x)
+    let queue: Vec<u64> = [start]
+    let previous: Map<u64,u64> = Map.new()
+    previous.insert(start,start)
+    let i: u64 = 0
+    while i < queue.len() && !previous.contains(end) {
+        let index = queue[i]
+        i += 1
+        let p = ui.canvas.Pt.new(x[index%w],y[index/w])
+        for dir in 0..4 {
+            let j = index
+            while true {
+                if dir == 0 { if j+w >= w*y.len() { break }; j += w }
+                else if dir == 1 { if j < w { break }; j -= w }
+                else if dir == 2 { if j%w == w-1 { break }; j += 1 }
+                else { if j%w == 0 { break }; j -= 1 }
+                let q = ui.canvas.Pt.new(x[j%w],y[j/w])
+                if !unobstructed(p,q,boxes) { break }
+                if !previous.contains(j) {
+                    previous.insert(j,index)
+                    queue.push(j)
+                    if j == end { break }
+                }
+            }
+        }
+    }
+    if !previous.contains(end) { return [] }
+    let back: Vec<ui.canvas.Pt> = []
+    let j = end
+    while j != start {
+        back.push(ui.canvas.Pt.new(x[j%w],y[j/w]))
+        j = previous.lookup(j) ?? start
+    }
+    let path: Vec<ui.canvas.Pt> = [a]
+    while !back.is_empty() { path.push(back.pop() ?? b) }
+    path
+}
+
+priv fn slide_port(mut tip: ui.canvas.Pt, center: f32, dy: f32, others: Vec<Node>) -> bool {
+    let offsets: [f32;6] = [tip.x-center,0.0,-40.0,40.0,-80.0,80.0]
+    for offset in offsets {
+        tip.x = center+offset
+        if unobstructed(tip,ui.canvas.Pt.new(tip.x,tip.y+dy),others) { return true }
+    }
+    false
+}
+
+priv fn connector(g: Graph, from: u64, to: u64, port: f32, moved: Vec<Node>) -> Vec<ui.canvas.Pt> {
+    let parent = g.nodes[from]
+    let child = g.nodes[to]
+    let start = ui.canvas.Pt.new(parent.x+port,parent.y+CARD_H*0.5)
+    let end = ui.canvas.Pt.new(child.x,child.y-CARD_H*0.5)
+    let a = ui.canvas.Pt.new(start.x,start.y+16.0)
+    let b = ui.canvas.Pt.new(end.x,end.y-16.0)
+    let mid = (start.y+end.y)*0.5+child.lane
+    let l = ui.canvas.Pt.new(a.x,mid)
+    let r = ui.canvas.Pt.new(b.x,mid)
+    // All automatic, adjacent ranks have an empty gutter. Only manually
+    // moved cards can obstruct it, even if neither endpoint was moved.
+    if !parent.moved && !child.moved && parent.level == child.level+1 &&
+        unobstructed(start,l,moved) && unobstructed(l,r,moved) && unobstructed(r,end,moved) {
+        return [start,l,r,end]
+    }
+    let boxes: Vec<Node> = []
+    let other_start: Vec<Node> = []
+    let other_end: Vec<Node> = []
+    for id in g.ids {
+        let n = g.nodes[id]
+        if n.x < std.num.min(parent.x,child.x)-2.0*CARD_W || n.x > std.num.max(parent.x,child.x)+2.0*CARD_W ||
+            n.y < std.num.min(parent.y,child.y)-ROW-CARD_H || n.y > std.num.max(parent.y,child.y)+ROW+CARD_H { continue }
+        boxes.push(n)
+        if id != from { other_start.push(n) }
+        if id != to { other_end.push(n) }
+    }
+    if !slide_port(mut start,parent.x,16.0,other_start) || !slide_port(mut end,child.x,-16.0,other_end) { return [] }
+    a.x = start.x
+    b.x = end.x
+    l.x = a.x
+    r.x = b.x
+    if mid >= a.y && mid <= b.y && unobstructed(a,l,boxes) && unobstructed(l,r,boxes) && unobstructed(r,b,boxes) {
+        return [start,l,r,end]
+    }
+    let path = detour(a,b,boxes)
+    if path.is_empty() { return [] }
+    if boxes.len() < g.ids.len() {
+        let others: Vec<Node> = []
+        for id in g.ids { others.push(g.nodes[id]) }
+        for i in 1..path.len() {
+            if !unobstructed(path[i-1],path[i],others) {
+                path = detour(a,b,others)
+                break
+            }
+        }
+    }
+    if path.is_empty() { return [] }
+    let points: Vec<ui.canvas.Pt> = [start]
+    for pt in path { points.push(pt) }
+    points.push(end)
+    points
+}
+
+priv fn reroute(mut g: Graph) {
+    let moved: Vec<Node> = []
+    for id in g.ids { if g.nodes[id].moved { moved.push(g.nodes[id]) } }
+    let paths: Vec<Route> = []
+    for id in g.ids {
+        for parent in g.links[id].parents {
+            let points = connector(g,parent,id,g.links[parent].ports.lookup(id) ?? 0.0,moved)
+            if !points.is_empty() { paths.push(Route { parent: parent, child: id, points: move points }) }
+        }
+    }
+    g.paths = move paths
+}

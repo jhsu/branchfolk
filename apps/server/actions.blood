@@ -1,0 +1,217 @@
+namespace server
+
+priv fn public_host() -> str { "branchfolk.com" }
+
+priv fn origin_for(host: str) -> str {
+    if host == public_host() { "https://$host" } else { "http://$host" }
+}
+
+priv fn assets() -> Vec<str> {
+    ["index.html", "tree.js", "account.js", "account.css", "layout.js", "find.js", "media.js", "favicon.ico", "branding/favicon.png", "branding/apple-touch-icon.png", "branding/family-blood-192.png", "media/clara.jpg", "media/james.jpg", "media/piano.wav", "media/reunion.txt", "style.css", "example.ged"]
+}
+
+priv fn asset(name: str) -> http.Response needs { std.sys.Fs } fails { std.sys.IoError } {
+    let mime = if name.ends_with(".js") { "text/javascript" }
+        else if name.ends_with(".css") { "text/css" }
+        else if name.ends_with(".html") { "text/html; charset=utf-8" }
+        else if name.ends_with(".ico") { "image/x-icon" }
+        else if name.ends_with(".png") { "image/png" }
+        else if name.ends_with(".jpg") { "image/jpeg" }
+        else if name.ends_with(".wav") { "audio/wav" }
+        else { "text/plain; charset=utf-8" }
+    // Names are restricted to the static route list above.
+    let path = if name == "favicon.ico" { "branding/favicon.ico" } else if name.starts_with("branding/") { name.clone() } else { "apps/web/$name" }
+    let data = std.sys.Fs.read(path)?
+    http.Response.bytes(200, move data).with_content_type(mime).with_header("Content-Security-Policy", "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' blob:; media-src 'self' blob:; object-src 'none'; frame-ancestors 'none'")
+}
+
+priv fn route(req: http.Request, root: str) -> http.Response needs { database.Native, Bucket, Password, std.sys.Clock, std.sys.Random, std.sys.Fs, std.sys.Env } fails { std.sys.IoError } {
+    let action = req.route_id()
+    if action == 27 { return exchange(req)? }
+    if action == 20 || action == 21 { return login(req,root,action == 21)? }
+    let uid = current(req)?
+    if uid.is_empty() {
+        if action == 22 && first_run()? { return http.Response.text(401,"setup") }
+        return http.Response.text(401,"Sign in required.")
+    }
+    let user = identity(uid)?
+    if action >= 40 && action <= 42 {
+        if req.bearer().is_none() { return http.Response.status(403) }
+        return desktop_sync(req,user)?
+    }
+    if action == 50 || action == 51 { return manage_trees(req,user)? }
+    if action == 26 { return approve(req,uid)? }
+    if action == 28 || action == 29 { return accounts(req,user)? }
+    if action == 22 { return http.Response.json(200,account_status(move user)?) }
+    if action == 23 {
+        let key = if req.bearer() is .Some(token) { digest(token) } else { session_key(req) }
+        database.exec("DELETE FROM sessions WHERE hash=?", [key])?
+        return http.Response.no_content().with_header("Set-Cookie",cookie_value(req,"",0))
+    }
+    if action == 24 { return settings(req,uid)? }
+    if action == 25 {
+        let .Ok(invite) = try req.json<Invitation>() else { return http.Response.status(400) }
+        if database.one("SELECT username FROM invitations WHERE tree NOT IN (SELECT tree FROM archived_trees) AND hash=? AND expires>unixepoch()", [digest(invite.code)])? != user.username {
+            return http.Response.text(403,"Invalid or expired invitation.")
+        }
+        accept(uid,user.username,invite.code)?
+        return http.Response.no_content()
+    }
+    if action == 1 { return library(uid)? }
+    if action == 6 { return import_tree(user,std.sys.Fs.read("apps/web/example.ged")?,"Example tree",true)? }
+    if action == 2 {
+        let title = std.enc.percent_decode_bytes(req.header("X-Filename") ?? "") ?? []
+        let label = std.text.from_utf8(title) ?? ""
+        if label.is_empty() || label.len() > 512 { return http.Response.text(400,"Expected a filename.") }
+        return import_tree(user,req.body_bytes(),label,false)?
+    }
+    let id = req.param(0) ?? ""
+    if valid_id(id) { id = database.existing(uid,id)? }
+    let .Some(policy) = policy_for(id,uid)? else { return http.Response.status(403) }
+    match action {
+        10 => attachment(req,id,user,policy)?
+        11 => attachment(req,id,user,policy)?
+        3 => snapshot(id,user,policy)?
+        4 => {
+            let .Ok(input) = try req.json<Edit>() else { return http.Response.status(400) }
+            if input.details.is_some() { return http.Response.status(400) }
+            edit_person(id,user,policy,input)?
+        }
+        7 => {
+            let .Ok(profile) = try req.json<ProfileEdit>() else { return http.Response.text(400,"Expected a complete profile edit.") }
+            let input = Edit { revision: profile.revision, id: profile.id.clone(), name: profile.details.name.clone(), details: .Some(profile.details.clone()) }
+            edit_person(id,user,policy,input)?
+        }
+        5 => {
+            if !shared.full_access(policy) { return http.Response.status(403) }
+            json_list(database.rows("SELECT payload FROM changes WHERE tree=? ORDER BY revision", [id.clone()])?)
+        }
+        33 => review(req,id,user,policy)?
+        34 => review(req,id,user,policy)?
+        _ => members(req,id,user,policy)?
+    }
+}
+
+priv fn transaction(req: http.Request, root: str) -> http.Response needs { database.Native, Bucket, Password, std.sys.Clock, std.sys.Random, std.sys.Fs, std.sys.Env } fails { std.sys.IoError } {
+    database.begin(root)?
+    defer database.Native.close()
+    let res = route(req,root)?
+    if res.status < 400 || (req.route_id() == 20 && res.status == 401) { database.commit()? }
+    res
+}
+
+priv fn initialize(root: str) needs { Bucket, database.Native, std.sys.Random, std.sys.Fs, std.sys.Env } fails { std.sys.IoError } {
+    database.begin(root)?
+    defer database.Native.close()
+    schema()?
+    if use_bucket() && std.sys.Env.var("FAMILY_SMOKE") != .Some("1") { migrate_media()? }
+    if first_run()? { let _ = setup_code(root)? }
+    database.commit()?
+}
+
+priv layer Server(move host: str, move root: str): http.App needs { std.sys.Fs, std.sys.Env, database.Native, Bucket, Password, std.sys.Clock, std.sys.Random } {
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+        b.add(.Post, "/api/trees/{id}/media", 10, http.RoutePolicy { max_body: .Some(8388608) })?
+        b.add(.Get, "/api/trees/{id}/media/{key}", 11)?
+        b.add(.Get, "/api/trees", 1)?
+        b.add(.Post, "/api/trees", 2)?
+        b.add(.Get, "/api/trees/{id}", 3)?
+        b.add(.Post, "/api/trees/{id}/rename", 4, http.RoutePolicy { max_body: .Some(8192) })?
+        b.add(.Post, "/api/trees/{id}/details", 7, http.RoutePolicy { max_body: .Some(8192) })?
+        b.add(.Get, "/api/trees/{id}/changes", 5)?
+        b.add(.Post, "/api/example", 6)?
+        let small = http.RoutePolicy { max_body: .Some(8192) }
+        b.add(.Post, "/api/login", 20, small)?
+        b.add(.Post, "/api/register", 21, small)?
+        b.add(.Get, "/api/me", 22)?
+        b.add(.Post, "/api/logout", 23, small)?
+        b.add(.Post, "/api/settings", 24, small)?
+        b.add(.Post, "/api/accept", 25, small)?
+        b.add(.Post, "/api/approve", 26, small)?
+        b.add(.Post, "/api/exchange", 27, small)?
+        b.add(.Get, "/api/admin/trees", 50)?
+        b.add(.Post, "/api/admin/trees/{id}", 51, small)?
+        b.add(.Get, "/api/accounts", 28)?
+        b.add(.Post, "/api/accounts", 29, small)?
+        b.add(.Get, "/api/trees/{id}/members", 30)?
+        b.add(.Post, "/api/trees/{id}/members", 31, http.RoutePolicy { max_body: .Some(65536) })?
+        b.add(.Post, "/api/trees/{id}/remove", 32, small)?
+        b.add(.Get, "/api/trees/{id}/proposals", 33)?
+        b.add(.Post, "/api/trees/{id}/proposals", 34, small)?
+        b.add(.Get, "/api/sync/trees", 40)?
+        b.add(.Post, "/api/sync/tree", 41)?
+        b.add(.Post, "/api/sync/publish", 42)?
+        b.add(.Get, "/health", 8)?
+        b.add(.Get, "/", 9)?
+        let index: u32 = 100
+        for name in assets() {
+            b.add(.Get, "/$name", index)?
+            index += 1
+        }
+    }
+
+    fn handle(mut req: http.Request) -> http.Response {
+        if host == "smoke" {
+            if req.method() == .Get && req.route_id() == 8 { return http.Response.ok("Family Blood ready") }
+            return http.Response.status(404)
+        }
+        if http.unmatched_response(req) is .Some(res) { return res }
+        if req.route_id() == 8 { return http.Response.status(404) }
+        if (req.header("Host") ?? "") != host { return http.Response.status(403) }
+        if req.method() == .Post && (req.header("Origin") ?? "") != origin_for(host) { return http.Response.status(403) }
+        let result = try {
+            if req.route_id() == 9 {
+                asset("index.html")?
+            } else if req.route_id() >= 100 {
+                asset(assets()[req.route_id().to_u64() - 100])?
+            } else {
+                let res = transaction(req,root)?
+                if req.route_id() == 51 && res.status < 400 { cleanup(root) ?? () }
+                res
+            }
+        } catch { std.sys.IoError { .. } => http.Response.text(500, "Cannot access server storage.") }
+        result.with_header("Cache-Control", "no-store").with_header("X-Content-Type-Options", "nosniff")
+    }
+}
+
+pub fn main() -> u8 {
+    provide { database.Native, Bucket, Password, std.sys.Random.Live, std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemStdio, std.sys.Clock.Live, std.sys.Net.Live, std.sys.Poll.Live, std.sys.SystemProcess } {
+        let port = std.num.parse_u64(std.sys.Env.var("PORT") ?? "3070") ?? 0
+        if port == 0 || port > 65535 { return 1 }
+        let smoke = std.sys.Env.var("FAMILY_SMOKE") == .Some("1")
+        let configured = std.sys.Env.var("FAMILY_PUBLIC_ORIGIN") ?? ""
+        if !configured.is_empty() && configured != origin_for(public_host()) {
+            std.sys.Stdio.eprintln("Expected FAMILY_PUBLIC_ORIGIN=https://branchfolk.com")
+            return 1
+        }
+        if !smoke && use_bucket() && Bucket.configured() != 1 {
+            std.sys.Stdio.eprintln("R2 storage requires R2_ACCOUNT_ID, R2_BUCKET, R2_ACCESS_KEY_ID and R2_SECRET_ACCESS_KEY.")
+            return 1
+        }
+        let host = if smoke { "smoke" } else if configured.is_empty() { "127.0.0.1:$port" } else { public_host() }
+        let root = std.sys.Env.var("FAMILY_DATA") ?? ".family-data"
+        if root.is_empty() { return 1 }
+        std.sys.Process.ignore_sigpipe()
+        let opts = http.ServeOptions { config: http.Config { max_body: 33554432 }, max_conns: 32 }
+        try {
+            initialize(root)?
+            cleanup(root) ?? ()
+            let listener = http.listen_on(if smoke { http.ANY_ADDR } else { http.LOOPBACK }, port.to_u16())?
+            defer { std.sys.Net.close(move listener) ?? () }
+            std.sys.Stdio.eprintln("Family Blood: ${origin_for(host)}")
+            provide { Server(move host, move root) } {
+                http.serve_on(listener, opts, |_ms: u64| -> http.TickAction { .Continue })?
+            }
+            return 0
+        } catch {
+            std.sys.IoError { .. } => {
+                std.sys.Stdio.eprintln("Server I/O error. Check data directory and port.")
+                return 1
+            }
+            conflict => {
+                std.sys.Stdio.eprintln("Invalid server routes: ${std.text.show(conflict)}")
+                return 1
+            }
+        }
+    }
+}

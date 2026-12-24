@@ -1,0 +1,30 @@
+namespace desktop
+
+test "profile edits respect grants, cancellation and selection changes" {
+    let s = initial(sample())
+    let cmds = ui.Cmds.new<Msg>()
+    update(mut s, .EditDetails, mut cmds)
+    assert !s.editing
+    s.tree.people[0].editable = true
+    update(mut s, .EditDetails, mut cmds)
+    assert s.editing && s.draft.name == "Ava"
+    update(mut s, .Draft { field: .Name, value: "Discard" }, mut cmds)
+    update(mut s, .CancelEdit, mut cmds)
+    assert s.tree.people[0].name == "Ava"
+    update(mut s, .EditDetails, mut cmds)
+    update(mut s, .Draft { field: .Birthplace, value: "Salem" }, mut cmds)
+    update(mut s, .Draft { field: .Death, value: "2020" }, mut cmds)
+    update(mut s, .SaveDetails, mut cmds)
+    assert !s.edit_error.is_empty() && s.tree.people[0].birthplace.is_empty()
+    update(mut s, .Deceased(true), mut cmds)
+    s.tree.people[0].editable = false
+    update(mut s, .SaveDetails, mut cmds)
+    assert !s.tree.people[0].deceased && s.tree.people[0].birthplace.is_empty()
+    s.tree.people[0].editable = true
+    update(mut s, .SaveDetails, mut cmds)
+    assert !s.editing && s.tree.people[0].deceased
+    assert s.tree.people[0].birthplace == "Salem" && s.tree.people[0].death == "2020"
+    update(mut s, .EditDetails, mut cmds)
+    update(mut s, .Focus(1), mut cmds)
+    assert !s.editing && s.focus == 1
+}

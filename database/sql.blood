@@ -1,0 +1,79 @@
+namespace database
+
+pub extern service Native {
+    fn open(path: [u8]) -> i32 = "fb_sql_open"
+    fn close() = "fb_sql_close"
+    fn prepare(sql: [u8], count: u64) -> i32 = "fb_sql_prepare"
+    fn bind(i: u64, value: [u8]) -> i32 = "fb_sql_bind"
+    fn blob(i: u64, value: [u8]) -> i32 = "fb_sql_blob"
+    fn next() -> i64 = "fb_sql_next"
+    fn copy(mut out: [u8]) -> i32 = "fb_sql_copy"
+    fn done() = "fb_sql_done"
+}
+
+pub fn error() -> std.sys.IoError { std.sys.io(.Invalid, "Family database") }
+
+pub fn uuid() -> str needs { std.sys.Clock, std.sys.Random } fails { std.sys.IoError } {
+    let .Ok(id) = try std.Uuid.v7() else { fail error() }
+    id.text()
+}
+
+pub fn rows(sql: str, args: Vec<str>) -> Vec<str> needs { Native } fails { std.sys.IoError } {
+    if Native.prepare(sql, args.len()) != 1 { fail error() }
+    defer Native.done()
+    for i in 0..args.len() {
+        if Native.bind(i + 1, args[i]) != 1 { fail error() }
+    }
+    let out: Vec<str> = []
+    loop {
+        let n = Native.next()
+        if n == -1 { break }
+        if n < 0 { fail error() }
+        let bytes = Vec.zeroed_u8(n.to_u64())
+        if Native.copy(mut bytes) != 1 { fail error() }
+        let .Ok(value) = try std.text.from_utf8(bytes) else { fail error() }
+        out.push(move value)
+    }
+    out
+}
+
+pub fn exec(sql: str, args: Vec<str>) needs { Native } fails { std.sys.IoError } {
+    let _ = rows(sql, args)?
+}
+
+pub fn one(sql: str, args: Vec<str>) -> str needs { Native } fails { std.sys.IoError } {
+    let values = rows(sql, args)?
+    if values.len() > 1 { fail error() }
+    values.pop() ?? ""
+}
+
+pub fn decode<T: std.Json>(text: str) -> T fails { std.sys.IoError } {
+    let .Ok(item) = try std.json.decode<T>(text) else { fail error() }
+    item
+}
+
+pub fn commit() needs { Native } fails { std.sys.IoError } { exec("COMMIT", [])? }
+
+pub fn begin(root: str) needs { Native, std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all(root)?
+    if Native.open("$root/family.sqlite3") != 1 { fail error() }
+}
+
+// Keep an immutable original, including unsupported GEDCOM tags and
+// unreferenced archive files. It is never returned to scoped clients.
+pub fn preserve(id: str, source: [u8]) needs { Native } fails { std.sys.IoError } {
+    if Native.prepare("INSERT INTO originals(tree,source) VALUES(?,?)",2) != 1 { fail error() }
+    defer Native.done()
+    if Native.bind(1,id) != 1 || Native.blob(2,source) != 1 || Native.next() != -1 { fail error() }
+}
+
+pub fn original_bytes(tree: str) -> Vec<u8> needs { Native } fails { std.sys.IoError } {
+    if Native.prepare("SELECT source FROM originals WHERE tree=?",1) != 1 { fail error() }
+    defer Native.done()
+    if Native.bind(1,tree) != 1 { fail error() }
+    let size = Native.next()
+    if size < 0 { fail error() }
+    let bytes = Vec.zeroed_u8(size.to_u64())
+    if Native.copy(mut bytes) != 1 { fail error() }
+    bytes
+}

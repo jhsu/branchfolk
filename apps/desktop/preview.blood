@@ -1,0 +1,62 @@
+namespace desktop
+
+// Render the fictional example with the same view and selection as the app.
+priv fn preview(mut state: State, mode: str) -> u8 needs { ui.WindowHost, Photos, std.sys.Fs } {
+    let selected: u64 = if mode == "--names" && state.tree.people.len() > 15 { 15 } else { 1 }
+    select_person(mut state, selected, true, false)
+    if mode == "--descendants" { switch_view(mut state,true) }
+    if mode == "--fan" { select_person(mut state,0,false,false); switch_view(mut state,true) }
+    if mode == "--events" { state.camera = .None }
+    if mode == "--vertical" {
+        state.panel = false
+        state.camera = .None
+    }
+    if mode == "--adoption" && state.tree.people.len() > 27 { select_person(mut state,27,true,true) }
+    let command = mode == "--command"
+    if mode == "--maternal" || mode == "--line" || mode == "--line-only" {
+        select_person(mut state,if mode == "--maternal" { 0 } else { 1 },true,false)
+        choose_line(mut state,mode == "--maternal")
+        state.camera = .None
+        if mode == "--line-only" { toggle_others(mut state) }
+    }
+    if mode == "--linked" { state.connection.account = "joseph"; state.camera = .None }
+    if mode == "--trees" || mode == "--syncing" {
+        state.connection.account = "joseph"
+        state.picker = Picker { open: true, first: true, can_publish: true, online: true, choices: [
+            Choice { remote: shared.Remote { id: "a", title: "Bennett–Lin family", count: state.tree.people.len(), role: "owner" }, local: "local", selected: true },
+            Choice { remote: shared.Remote { id: "b", title: "Foster family", count: 84, role: "editor" }, selected: true, media: true },
+            Choice { remote: shared.Remote { id: "c", title: "Ellis family", count: 31, role: "viewer" } }
+        ], locals: [LocalItem { id: "local",title: "Bennett–Lin.gedzip" }] }
+    }
+    if mode == "--syncing" {
+        state.picker.first = false
+        state.picker.busy = true
+        state.picker.message = "Syncing Bennett–Lin family…"
+    }
+    if mode == "--sync-error" {
+        state.connection.account = "joseph"
+        state.picker = Picker { locals: [LocalItem { id: "local",title: "example.ged" }] }
+        transfer_error(mut state,-404)
+    }
+    if mode == "--edit" { begin_edit(mut state) }
+    if mode == "--keychain" {
+        state.connection.account = "joseph"
+        save_status(mut state.connection,-25308,1)
+    }
+    if command {
+        state.finder.open = true
+        search_names(mut state.finder, state.tree, "bnnt")
+        advance(mut state.finder, true)
+    }
+    let sh = ui.Window.open(1220.0, 820.0, "Branchfolk", .Dark, .Headless { scale: .Scale1x })
+    if !sh.is_open() { return 2 }
+    defer sh.close()
+    let _ = refresh_photos(mut state, "apps/web", mut sh, 1220.0, 820.0)
+    let scene = ui.Scene.open<Msg>(128, 1220.0, 820.0)
+    scene.prefer(.Instant)
+    let frame = scene.step_host_with(state, mut sh, draw)
+    let _ = sh.present_offscreen(mut scene, frame, true)
+    let path = if mode == "--descendants" { "dist/screenshots/desktop-descendants.png" } else if mode == "--fan" { "dist/screenshots/desktop-fan.png" } else if mode == "--vertical" { "dist/screenshots/desktop-vertical.png" } else if mode == "--syncing" { "dist/screenshots/desktop-syncing.png" } else if mode == "--linked" { "dist/screenshots/desktop-linked.png" } else if mode == "--events" { "dist/screenshots/desktop-events.png" } else if mode == "--adoption" { "dist/screenshots/desktop-adoption.png" } else if mode == "--maternal" { "dist/screenshots/desktop-maternal.png" } else if mode == "--sync-error" { "dist/screenshots/desktop-sync-error.png" } else if mode == "--trees" { "dist/screenshots/desktop-trees.png" } else if mode == "--line-only" { "dist/screenshots/desktop-line-only.png" } else if mode == "--line" { "dist/screenshots/desktop-line.png" } else if mode == "--keychain" { "dist/screenshots/desktop-prompt.png" } else if command { "dist/screenshots/desktop-command.png" } else { "dist/screenshots/desktop.png" }
+    if sh.screenshot(path) { return 0 }
+    3
+}

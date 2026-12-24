@@ -1,0 +1,156 @@
+namespace shared
+
+@derive(std.Json)
+pub struct MediaFile {
+    pub attachment: str = ""
+    pub reference: str
+    pub path: str
+    pub title: str = ""
+    pub mime: str
+    pub format: str = ""
+    pub medium: str = ""
+    pub content: str = ""
+}
+
+@derive(std.Json)
+pub struct MediaObject {
+    pub uid: str = ""
+    pub id: str
+    pub files: Vec<MediaFile> = []
+}
+
+@derive(std.Json)
+pub struct Attachment {
+    pub object: u64
+    pub title: str
+    pub context: str
+}
+
+priv struct PendingMedia {
+    target: str
+    index: u64
+    family: bool
+    context: str
+    title: str = ""
+}
+
+priv fn attach(mut list: Vec<Attachment>, a: Attachment) {
+    for item in list {
+        if item.object == a.object && item.context == a.context && item.title == a.title { return }
+    }
+    list.push(a.clone())
+}
+
+// Decode once before checking path components. Empty paths are display-only.
+priv fn relative_media(reference: str) -> str {
+    if reference.contains("?") || reference.contains("#") { return "" }
+    let bytes = std.enc.percent_decode_bytes(reference) ?? []
+    let path = std.text.from_utf8(bytes) ?? ""
+    if path.contains(":") || path.contains("\\") { return "" }
+    for c in path.chars() {
+        if c < 32 || c == 127 { return "" }
+    }
+    let parts: Vec<str> = []
+    for part in path.split("/") {
+        if part.is_empty() || part == ".." { return "" }
+        if part != "." { parts.push(part.clone()) }
+    }
+    std.text.join(parts, "/")
+}
+
+priv fn media_file(reference: str) -> MediaFile {
+    let path = relative_media(reference)
+    MediaFile { reference: reference.clone(), path: path.clone(), mime: media_type(path) }
+}
+
+pub fn import_bytes(input: [u8]) -> Tree {
+    if input.len() < 2 || input[0] != 'P' || input[1] != 'K' {
+        let source = std.text.from_utf8_slice(input) catch { std.Malformed { .. } => return invalid("Expected UTF-8 GEDCOM or GEDZIP.") }
+        return parse(source)
+    }
+    let opts = zip.Options {
+        max_entries: 10000
+        max_archive_bytes: 134217728
+        max_entry_bytes: 33554432
+        max_inflate_bytes: 33554432
+        max_inflated_bytes: 67108864
+    }
+    let .Ok(archive) = try zip.Archive.from_bytes_with(input, opts) else {
+        return invalid("Invalid, encrypted or oversized GEDZIP archive.")
+    }
+    // The standard root entry wins. Also accept exports zipped with their
+    // enclosing directory, without guessing between multiple family trees.
+    let document = "gedcom.ged"
+    if archive.find(document).is_none() {
+        document = ""
+        for entry in archive.entries() {
+            let path = std.text.lower(entry.path)
+            if !path.ends_with(".ged") && !path.ends_with(".gedcom") { continue }
+            if path.starts_with("__macosx/") || path.starts_with("._") || path.contains("/._") { continue }
+            if !document.is_empty() {
+                return invalid("Multiple GEDCOM files found. Put gedcom.ged at the archive root or include just one tree.")
+            }
+            document = entry.path.clone()
+        }
+        if document.is_empty() { return invalid("GEDZIP contains no .ged or .gedcom file.") }
+    }
+    // Archive names are literal ZIP paths, not URI references. Reject
+    // absolute and parent paths without decoding the filename a second time.
+    if document.contains(":") || document.contains("\\") {
+        return invalid("Unsafe GEDCOM path in GEDZIP.")
+    }
+    for part in document.split("/") {
+        if part.is_empty() || part == ".." { return invalid("Unsafe GEDCOM path in GEDZIP.") }
+    }
+    let folder = std.path.parent(document) ?? ""
+    let .Ok(data) = try archive.bytes(document, opts) else {
+        return invalid("Could not read the GEDCOM file in this archive.")
+    }
+    let source = std.text.from_utf8(data) catch { std.Malformed { .. } => return invalid("Expected a UTF-8 GEDCOM in this archive.") }
+    let tree = parse(source)
+    if !tree.error.is_empty() { return tree }
+    tree.bundled = true
+    // No archive entry is extracted by name. Limit repeated references too.
+    let remaining: u64 = 67108864
+    for obj in mut tree.objects {
+        for file in mut obj.files {
+            if file.mime.is_empty() || file.path.is_empty() { continue }
+            let .Some(i) = archive.find(std.path.join(folder, file.path)) else { continue }
+            let len = archive.entries()[i].uncompressed_size
+            if len > remaining { return invalid("GEDZIP media exceeds 64 MiB.") }
+            remaining -= len
+            let .Ok(payload) = try archive.bytes_at(i, opts) else { return invalid("Could not read GEDZIP media: ${file.path}") }
+            file.content = std.enc.base64_str(payload, .Standard)
+        }
+    }
+    tree
+}
+
+// The declared FORM is descriptive. Only render recognized passive formats.
+priv fn media_type(path: str) -> str {
+    let parts = std.text.lower(path).split(".")
+    if parts.len() < 2 { return "" }
+    match parts[parts.len() - 1] {
+        "jpg" => "image/jpeg"
+        "jpeg" => "image/jpeg"
+        "png" => "image/png"
+        "gif" => "image/gif"
+        "webp" => "image/webp"
+        "avif" => "image/avif"
+        "heic" => "image/heic"
+        "tif" => "image/tiff"
+        "tiff" => "image/tiff"
+        "wav" => "audio/wav"
+        "mp3" => "audio/mpeg"
+        "m4a" => "audio/mp4"
+        "ogg" => "audio/ogg"
+        "flac" => "audio/flac"
+        "mp4" => "video/mp4"
+        "m4v" => "video/mp4"
+        "mov" => "video/quicktime"
+        "webm" => "video/webm"
+        "pdf" => "application/pdf"
+        "txt" => "text/plain"
+        _ => ""
+    }
+}

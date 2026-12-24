@@ -1,0 +1,13 @@
+.family-data/
+dist/
+.blood/
+.family-desktop/
+node_modules/
+.wrangler/
+.DS_Store
+/desktop
+.env
+.env.*
+!.env.example
+.dev.vars
+.dev.vars.*

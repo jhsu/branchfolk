@@ -1,0 +1,55 @@
+namespace server
+
+priv fn revoke_all(user: str) needs { database.Native } fails { std.sys.IoError } {
+    database.exec("DELETE FROM sessions WHERE user=?", [user.clone()])?
+    database.exec("DELETE FROM approvals WHERE user=?", [user.clone()])?
+}
+
+@derive(std.Json)
+priv struct AccountState { username: str, disabled: bool }
+
+priv fn accounts(req: http.Request, actor: User) -> http.Response needs { database.Native } fails { std.sys.IoError } {
+    if !actor.admin { return http.Response.status(403) }
+    if req.method() == .Get {
+        return json_list(database.rows("SELECT json_object('username',username,'display',display,'admin',admin,'disabled',id IN (SELECT user FROM disabled)) FROM users ORDER BY username", [])?)
+    }
+    let .Ok(input) = try req.json<AccountState>() else { return http.Response.status(400) }
+    let user = database.one("SELECT id FROM users WHERE username=? AND admin=0", [input.username.clone()])?
+    if user.is_empty() { return http.Response.status(403) }
+    if input.disabled {
+        database.exec("INSERT OR IGNORE INTO disabled VALUES(?)", [user.clone()])?
+        revoke_all(user)?
+        database.exec("DELETE FROM invitations WHERE issuer=? OR username=?", [user.clone(),input.username.clone()])?
+    } else {
+        database.exec("DELETE FROM disabled WHERE user=?", [user.clone()])?
+    }
+    let action = if input.disabled { "disabled" } else { "enabled" }
+    audit(actor.id,action,"",user)?
+    http.Response.no_content()
+}
+
+// Older approvals remain identity-only. Tree access requires explicit consent.
+@derive(std.Json)
+priv struct Approval { challenge: str, sync: bool = false }
+
+priv fn approve(req: http.Request, user: str) -> http.Response needs { database.Native } fails { std.sys.IoError } {
+    let .Ok(input) = try req.json<Approval>() else { return http.Response.status(400) }
+    if !valid_id(input.challenge) { return http.Response.status(400) }
+    database.exec("DELETE FROM approvals WHERE expires<=unixepoch()", [])?
+    database.exec("INSERT OR REPLACE INTO approvals VALUES(?,?,unixepoch()+180)", [input.challenge.clone(),user.clone()])?
+    if input.sync { database.exec("INSERT INTO sync_approvals VALUES(?)",[input.challenge.clone()])? }
+    http.Response.no_content()
+}
+
+priv fn exchange(req: http.Request) -> http.Response needs { database.Native, std.sys.Random } fails { std.sys.IoError } {
+    let verifier = std.text.from_utf8_slice(req.body_bytes()) ?? ""
+    if !valid_id(verifier) { return http.Response.status(400) }
+    let challenge = digest(verifier)
+    let user = database.one("SELECT user FROM approvals WHERE challenge=? AND expires>unixepoch() AND user NOT IN (SELECT user FROM disabled)", [challenge.clone()])?
+    if user.is_empty() { return http.Response.status(403) }
+    let kind = if database.one("SELECT 1 FROM sync_approvals WHERE challenge=?",[challenge.clone()])? == "1" { "sync" } else { "device" }
+    database.exec("DELETE FROM approvals WHERE challenge=?", [challenge])?
+    let token = secret()?
+    database.exec("INSERT INTO sessions(hash,user,expires,kind) VALUES(?,?,unixepoch()+2592000,?)", [digest(token),user,kind])?
+    http.Response.text(200,move token)
+}

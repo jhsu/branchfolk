@@ -1,0 +1,295 @@
+namespace desktop
+
+priv fn replace_tree(mut s: State, move fresh: State) {
+    fresh.auto_sync = std.mem.replace(mut s.auto_sync,AutoSync {})
+    fresh.scratch = s.scratch.clone()
+    fresh.connection = s.connection.clone()
+    for k in s.gallery.cache.keys_view() {
+        if photo_at(s.gallery,k) is .Some(photo) { fresh.release.push(photo.image) }
+    }
+    for image in s.release { fresh.release.push(image) }
+    s = move fresh
+}
+
+priv fn transfer_error(mut s: State, code: i32) {
+    if s.auto_sync.active.is_some() { auto_error(mut s,code); return }
+    s.picker.busy = false
+    s.picker.open = true
+    s.picker.message = match code {
+        -401 => "Close this window, click Disconnect, then Link account and approve sync in the browser."
+        -403 => "Access changed. Refresh your trees. Local edits were kept."
+        -404 => "Sync endpoint missing. Restart the updated server, then click Refresh."
+        // Older servers also returned 409 for an archived upload.
+        -409 => if s.picker.action == 2 { archive_help() } else { "Profile conflict. Edits kept on both sides. Review before retrying." }
+        -410 => archive_help()
+        -413 => "The upload exceeds the server limit."
+        -422 => "Server could not import these records."
+        -2 => "Saved login unavailable. Reconnect your account."
+        _ => "Unable to sync. Check the server and try again."
+    }
+}
+
+priv fn send_transfer(mut s: State, action: u64, title: str, body: [u8], mut cmds: ui.Cmds<Msg>) needs { Device } {
+    if s.picker.busy || s.connection.user.is_empty() || !valid_origin(s.connection.server) { return }
+    if body.len() > 33554432 { transfer_error(mut s,-413); return }
+    let rc = Device.start(s.connection.server,s.connection.user,title,action,body)
+    if rc < 0 { transfer_error(mut s,rc); return }
+    s.picker.action = action
+    s.picker.busy = true
+    s.picker.message = if action == 0 { "Checking server access…" } else if action == 2 { "Creating $title on the server…" } else if s.picker.open { "Syncing $title…" } else { "Downloading attachment…" }
+    cmds.after(std.time.millis(80),.Transfer)
+}
+
+priv fn manage(mut s: State, first: bool, mut cmds: ui.Cmds<Msg>) needs { Device, database.Native, std.sys.Fs, std.sys.Env } fails { std.sys.IoError } {
+    if s.picker.busy { return }
+    s.picker = Picker { open: true, first: first }
+    let profile = profile_key(s)
+    let cached = shared.Catalog { account: s.connection.user.clone() }
+    local_schema(s.local.root)?
+    {
+        defer database.Native.close()
+        for row in database.rows("SELECT json_object('id',remote,'title',title,'count',json_array_length(snapshot,'$.tree.people'),'role',json_extract(snapshot,'$.role')) FROM copies WHERE profile=?",[profile])? {
+            cached.trees.push(database.decode<shared.Remote>(row)?)
+        }
+        database.commit()?
+    }
+    choices(mut s,cached,false)?
+    if !s.connection.user.is_empty() { send_transfer(mut s,0,"","",mut cmds) }
+}
+
+priv fn sync_next(mut s: State, mut cmds: ui.Cmds<Msg>) needs { Device, database.Native, std.sys.Fs, std.sys.Env } fails { std.sys.IoError } {
+    while s.picker.index < s.picker.choices.len() {
+        let i = s.picker.index
+        if !s.picker.choices[i].selected { s.picker.index += 1; continue }
+        let title = s.picker.choices[i].remote.title.clone()
+        database.begin(s.local.root)?
+        defer database.Native.close()
+        let pull = prepare_pull(mut s.picker.choices[i],s.connection.user)?
+        send_transfer(mut s,1,title,std.json.encode(pull),mut cmds)
+        return
+    }
+    if s.picker.completed == 0 { s.picker.message = "Select at least one tree."; return }
+    let key = ""
+    for row in s.picker.choices {
+        if !row.selected { continue }
+        if key.is_empty() || row.key == s.local.copy || (row.link && row.local == s.local.id) { key = row.key.clone() }
+    }
+    let fresh = open_copy(s,key)?
+    replace_tree(mut s,move fresh)
+}
+
+// All-files mode stages one private attachment per response. Only the
+// finished replica can replace an offline snapshot or acknowledge uploads.
+priv fn restore_files(mut tree: shared.Tree, previous: shared.Tree) {
+    let files: Map<str,PhotoKey> = Map.new()
+    for i in 0..previous.objects.len() {
+        for j in 0..previous.objects[i].files.len() {
+            let f = previous.objects[i].files[j]
+            if !f.attachment.is_empty() && !f.content.is_empty() {
+                files.insert(f.attachment.clone(),PhotoKey { object:i, file:j })
+            }
+        }
+    }
+    for obj in mut tree.objects {
+        for f in mut obj.files {
+            if files.lookup(f.attachment) is .Some(key) {
+                f.content = previous.objects[key.object].files[key.file].content.clone()
+            }
+        }
+    }
+}
+
+priv fn receive_replica(mut picker: Picker, text: str, row: Choice) -> shared.Replica fails { std.sys.IoError } {
+    let .Some(replica) = std.mem.take(mut picker.staged) else {
+        let result = database.decode<shared.Replica>(text)?
+        if result.id != row.remote.id { fail database.error() }
+        return move result
+    }
+    let file = database.decode<shared.MediaFile>(text)?
+    let i = picker.object
+    let j = picker.file
+    if file.content.is_empty() || file.attachment != replica.tree.objects[i].files[j].attachment ||
+        file.path != replica.tree.objects[i].files[j].path { fail database.error() }
+    replica.tree.objects[i].files[j].content = move file.content
+    move replica
+}
+
+priv fn next_download(tree: shared.Tree) -> Option<PhotoKey> {
+    for i in 0..tree.objects.len() {
+        for j in 0..tree.objects[i].files.len() {
+            let file = tree.objects[i].files[j]
+            if !file.attachment.is_empty() && file.content.is_empty() { return .Some(PhotoKey { object:i, file:j }) }
+        }
+    }
+    .None
+}
+
+priv fn finish_transfer(mut s: State, mut cmds: ui.Cmds<Msg>) needs { Device, database.Native, std.sys.Fs, std.sys.Env, std.sys.Random, std.sys.Clock, std.sys.Process } fails { std.sys.IoError } {
+    if !s.picker.busy { return }
+    let small = Vec.zeroed_u8(0)
+    let status = Device.result(mut small)
+    if status == 0 { cmds.after(std.time.millis(100),.Transfer); return }
+    s.picker.busy = false
+    if status < 0 {
+        s.picker.staged = .None
+        if s.auto_sync.active.is_some() { auto_error(mut s,status); return }
+        if !s.picker.open { s.media_notice = "Attachment unavailable. Check access and connection."; return }
+        transfer_error(mut s,status)
+        return
+    }
+    let buffer = Vec.zeroed_u8(status.to_u64())
+    if Device.result(mut buffer) != status { fail database.error() }
+    let .Ok(text) = try std.text.from_utf8(buffer) else { fail database.error() }
+    s.picker.message = ""
+    if s.picker.action == 0 {
+        let catalog = database.decode<shared.Catalog>(text)?
+        if catalog.account != s.connection.user { fail database.error() }
+        choices(mut s,catalog,true)?
+        if s.connection.offline { s.connection.offline = false; s.connection.notice = "" }
+        if !s.picker.publish.is_empty() {
+            let found = false
+            for row in mut s.picker.choices {
+                row.selected = row.remote.id == s.picker.publish && !row.saved && !row.local.is_empty()
+                if row.selected { row.link = true; found = true }
+            }
+            s.picker.publish = ""
+            if !found { s.picker.message = "Tree created. Refresh and check its link before syncing."; return }
+            s.picker.index = 0
+            s.picker.completed = 0
+            sync_next(mut s,mut cmds)?
+        }
+        return
+    }
+    if s.picker.action == 2 {
+        s.picker.publish = database.decode<shared.Published>(text)?.id.clone()
+        send_transfer(mut s,0,"","",mut cmds)
+        return
+    }
+    if !s.picker.open && s.auto_sync.active.is_none() {
+        let f = database.decode<shared.MediaFile>(text)?
+        let i = s.picker.object
+        let j = s.picker.file
+        if f.path != s.tree.objects[i].files[j].path { fail database.error() }
+        s.tree.objects[i].files[j].content = f.content.clone()
+        let _ = s.gallery.cache.remove(PhotoKey { object: i, file: j })
+        s.gallery.dirty = true
+        s.media_notice = open_media(s.tree,s.scratch,i,j)
+        return
+    }
+    let choice = if s.auto_sync.active is .Some(row) { row.clone() } else { s.picker.choices[s.picker.index].clone() }
+    let first = s.picker.staged.is_none()
+    let replica = receive_replica(mut s.picker,text,choice)?
+    if choice.media {
+        if first && choice.saved {
+            database.begin(s.local.root)?
+            defer database.Native.close()
+            restore_files(mut replica.tree,saved_copy(choice.key)?.tree)
+        }
+        if next_download(replica.tree) is .Some(key) {
+            let pull = shared.Pull { account:s.connection.user.clone(), id:replica.id.clone(), object:replica.tree.objects[key.object].uid.clone(), file:key.file }
+            s.picker.object = key.object
+            s.picker.file = key.file
+            send_transfer(mut s,1,"media",std.json.encode(pull),mut cmds)
+            if s.picker.busy { s.picker.staged = .Some(move replica) }
+            return
+        }
+    }
+    if s.auto_sync.active.is_some() {
+        auto_apply(mut s,mut choice,replica)?
+        s.auto_sync.active = .None
+        return
+    }
+    let profile = profile_key(s)
+    let i = s.picker.index
+    database.begin(s.local.root)?
+    {
+        defer database.Native.close()
+        apply_pull(mut s.picker.choices[i],replica,profile)?
+    }
+    let _ = s.auto_sync.paused.remove(s.picker.choices[i].key)
+    if s.auto_sync.paused.is_empty() { s.auto_sync.notice = "" }
+    if !choice.uploading.is_empty() {
+        let scope = if choice.link { choice.local.clone() } else { choice.key.clone() }
+        database.begin(s.local.root)?
+        let more = {
+            defer database.Native.close()
+            !database.one("SELECT hash FROM uploads WHERE scope=? AND pending=1 LIMIT 1",[scope])?.is_empty()
+        }
+        if more { sync_next(mut s,mut cmds)?; return }
+    }
+    s.picker.completed += 1
+    s.picker.index += 1
+    sync_next(mut s,mut cmds)?
+}
+
+priv fn pick(mut s: State, action: u64, index: u64, mut cmds: ui.Cmds<Msg>) needs { Device, database.Native, std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Random } fails { std.sys.IoError } {
+    if !s.picker.open || s.picker.busy { return }
+    if action == 0 { s.picker = Picker {}; return }
+    if action == 1 { manage(mut s,false,mut cmds)?; return }
+    if action == 2 {
+        if !s.picker.online { return }
+        s.picker.index = 0
+        s.picker.completed = 0
+        sync_next(mut s,mut cmds)?
+        return
+    }
+    if action == 10 { s.picker.confirm = ""; return }
+    if action == 8 || action == 9 {
+        if index >= s.picker.locals.len() { return }
+        let id = s.picker.locals[index].id.clone()
+        if action == 8 {
+            let fresh = open_local(s.local.root,s.local.owner,"",id)?
+            replace_tree(mut s,move fresh)
+            return
+        }
+        if !s.picker.online || !s.picker.can_publish { return }
+        for item in s.picker.choices {
+            if item.local == id {
+                s.picker.message = "Already on the server. Select the matching tree above."
+                return
+            }
+        }
+        if s.picker.locals[index].archived { s.picker.message = archive_help(); return }
+        if s.picker.confirm != id { s.picker.message = ""; s.picker.confirm = id; return }
+        s.picker.confirm = ""
+        database.begin(s.local.root)?
+        defer database.Native.close()
+        if !database.one("SELECT key FROM copies WHERE linked=?",[id.clone()])?.is_empty() { s.picker.message = "This import already has a link. Check the linked account and archive status."; return }
+        let hash = database.one("SELECT digest FROM trees WHERE id=? AND owner=''",[id.clone()])?
+        if hash.is_empty() { fail database.error() }
+        for item in s.picker.choices {
+            if item.remote.digest == hash { s.picker.message = "Already downloaded separately. Remove that copy to link instead."; return }
+        }
+        let title = filename(s.picker.locals[index].title)
+        send_transfer(mut s,2,title,database.original_bytes(id)?,mut cmds)
+        return
+    }
+    if index >= s.picker.choices.len() { return }
+    let row = s.picker.choices[index].clone()
+    if action == 3 { s.picker.choices[index].selected = !row.selected }
+    if action == 4 { s.picker.choices[index].media = !row.media }
+    if action == 5 && !row.saved && !row.local.is_empty() {
+        s.picker.choices[index].link = !row.link
+        s.picker.choices[index].selected = true
+    }
+    if action == 6 && row.saved {
+        let fresh = open_copy(s,row.key)?
+        replace_tree(mut s,move fresh)
+    }
+    if action == 7 && row.saved {
+        if s.picker.confirm != row.key { s.picker.confirm = row.key.clone(); return }
+        s.picker.confirm = ""
+        if row.key == s.local.copy { s.picker.message = "Open another tree before removing this copy."; return }
+        database.begin(s.local.root)?
+        defer database.Native.close()
+        if database.one("SELECT count(*) FROM drafts WHERE key=?",[row.key.clone()])? != "0" { s.picker.message = "Sync pending edits before removing."; return }
+        if !database.one("SELECT hash FROM uploads WHERE scope=? AND pending=1 LIMIT 1",[row.key.clone()])?.is_empty() { s.picker.message = "Sync pending media before removing."; return }
+        database.exec("DELETE FROM uploads WHERE scope=?",[row.key.clone()])?
+        database.exec("DELETE FROM copies WHERE key=? AND profile=?",[row.key.clone(),profile_key(s)])?
+        database.commit()?
+        let _ = s.auto_sync.paused.remove(row.key)
+        if s.auto_sync.paused.is_empty() { s.auto_sync.notice = "" }
+        s.picker.choices[index] = Choice { remote: row.remote.clone(), local: row.local.clone() }
+        s.picker.message = "Offline copy removed. Original trees are unchanged."
+    }
+}

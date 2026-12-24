@@ -1,0 +1,9 @@
+Package {
+    name: "database"
+    caps: [.Clock, .Random, .Fs, .Env]
+    ffi: Ffi {
+        symbols: ["fb_sql_*"]
+        common: Link { c_sources: ["sqlite.c"], libs: ["sqlite3"] }
+    }
+    deps: [Dep { name: "shared", caps: [.Fs, .Env] }]
+}
