@@ -162,7 +162,7 @@ priv fn launch(move state: State) -> u8 needs { ui.WindowHost, std.sys.Fs, std.s
                 }
             } else if msg is .Member(i) {
                 if !s.picker.open && !s.editing {
-                    change_member(mut s,i) catch { std.sys.IoError { .. } => s.connection.notice = "Could not save list membership." }
+                    edit_member(mut s,s.lists.index,i) catch { std.sys.IoError { .. } => s.list_error = "Could not save list membership." }
                 }
             } else if msg is .SaveDetails {
                 if s.editing {

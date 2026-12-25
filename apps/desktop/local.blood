@@ -10,7 +10,7 @@ priv struct Local {
     remote: str = ""
     title: str = ""
     generation: str = ""
-    list_names: Vec<str> = []
+    lists: Vec<PeopleList> = []
     list_name: str = "My list"
     list_key: str = ""
     members: Vec<u64> = []

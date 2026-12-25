@@ -22,15 +22,17 @@ Bennett-Lin and Émile Jun Wei Bennett-Lin, also have Chinese names.
 The bottom toolbar shows the active choice in each group:
 
 - **View** switches between **Tree** and **Fan** without changing your filter or trace.
-- **Filter** shows **All**, **Bloodline**, or a named **List**. Click the list name
-  to apply it immediately. Choose **All** to clear the filter.
+- **Filter** shows **All**, **Bloodline**, or a named list. Open **List** at
+  the bottom and choose a list to apply it. Choose **All** to clear the filter.
 - **Trace** highlights the **Paternal** or **Maternal** line. Choose **Off** to stop.
 
-Use the arrow beside **List** to switch, create, or rename lists. On the web,
-choose **New list**, name it, check people, then choose **Apply list filter**.
-On desktop, enter a name, choose **Create list**, use **+ List** beside each
-person, then choose **Show list**. A person can appear on several lists.
-Membership changes apply only to the selected list. Lists are saved locally per tree.
+Choose **List → Manage lists** to see your lists and create one. Choose
+**Edit** to see members, remove people, rename the list, or search for people
+to add. Choosing an empty list opens its editor.
+
+From a person's profile, choose **Add to list…** to add them to one or more
+lists or create a new one. Existing memberships are marked **Added**. This
+keeps your current filter in place. Lists are saved locally per tree.
 
 Tree shows every list member, including disconnected people. Fan shows only
 members connected to the center through visible parent or child links.

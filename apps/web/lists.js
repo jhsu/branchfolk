@@ -8,25 +8,28 @@ export class PeopleLists {
     this.selected=Number.isInteger(saved?.selected) && this.items[saved.selected] ? saved.selected : 0
   }
   get active() { return this.items[this.selected] }
-  members(people) {
-    const ids=new Set(this.active.ids), members=new Set()
+  members(people,index=this.selected) {
+    const ids=new Set(this.items[index].ids), members=new Set()
     people.forEach((p,i)=>{ if(ids.has(p.uid || p.id)) members.add(i) })
     return members
   }
-  setMember(person,checked) {
-    const ids=new Set(this.active.ids), id=person.uid || person.id
+  has(person,index) {
+    return this.items[index].ids.includes(person.uid || person.id)
+  }
+  setMember(person,checked,index=this.selected) {
+    const ids=new Set(this.items[index].ids), id=person.uid || person.id
     if(checked) ids.add(id)
     else ids.delete(id)
-    this.active.ids=[...ids]
+    this.items[index].ids=[...ids]
   }
-  nameList(value,rename) {
+  nameList(value,index=null) {
     const name=value.trim()
     if(!name) return "Enter a list name."
     if([...name].length>40) return "Use 40 characters or fewer."
-    if(this.items.some((item,i)=>(!rename || i!==this.selected) && item.name.toLowerCase()===name.toLowerCase()))
+    if(this.items.some((item,i)=>i!==index && item.name.toLowerCase()===name.toLowerCase()))
       return "That name is already in use."
-    if(rename) this.active.name=name
-    else this.selected=this.items.push({name,ids:[]})-1
+    if(index===null) this.items.push({name,ids:[]})
+    else this.items[index].name=name
     return ""
   }
 }

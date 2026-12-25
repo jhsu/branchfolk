@@ -7,21 +7,20 @@ test "My list persists per tree, filters the hierarchy and restores the tree whe
         let path = std.path.join(temp.path(),"people.ged")
         std.sys.write_text(path,"0 HEAD\n1 GEDC\n2 VERS 7.0\n0 @a@ INDI\n1 NAME Ava\n0 @b@ INDI\n1 NAME Ben\n0 @c@ INDI\n0 @d@ INDI\n0 @f@ FAM\n1 CHIL @a@\n1 HUSB @b@\n1 WIFE @c@\n0 TRLR")?
         let a = open_local(temp.path(),"",path,"")?
-        change_member(mut a,0)?
-        change_member(mut a,1)?
-        change_member(mut a,3)?
+        edit_member(mut a,0,0)?
+        edit_member(mut a,0,1)?
+        edit_member(mut a,0,3)?
         let s = open_local(temp.path(),"","",a.local.id)?
         show_list(mut s)
         assert s.graph.listed && s.graph.ids.len() == 3
         assert s.graph.nodes[3].placed && !s.graph.nodes[2].placed
         assert s.graph.links[0].parents.len() == 1
         assert s.graph.nodes[1].y < s.graph.nodes[0].y
-        s.members_only = true
-        filter_directory(mut s,"Ben")
-        assert s.matches.len() == 1 && s.matches[0] == 1
-        filter_directory(mut s,"")
-        change_member(mut s,0)?
-        assert s.matches.len() == 2
+        open_lists(mut s,.Edit,0)
+        search_names(mut s.lists.search,s.tree,"Ben")
+        assert s.lists.search.results[0] == 1
+        edit_member(mut s,0,0)?
+        assert s.local.lists[0].people.len() == 2
         assert s.focus == 1 && !s.graph.nodes[0].placed
         switch_view(mut s,true)
         assert s.graph.listed && s.fan.len() == 1
@@ -30,8 +29,8 @@ test "My list persists per tree, filters the hierarchy and restores the tree whe
         clear_filter(mut s)
         assert !s.graph.listed && s.graph.nodes[0].placed
         show_list(mut s)
-        change_member(mut s,3)?
-        change_member(mut s,1)?
+        edit_member(mut s,0,3)?
+        edit_member(mut s,0,1)?
         assert !s.graph.listed && s.graph.ids.len() == 3
         assert s.local.pending == 0
     }
@@ -44,7 +43,7 @@ test "named lists retain separate memberships, names and the selected filter" {
         let path = std.path.join(temp.path(),"people.ged")
         std.sys.write_text(path,"0 HEAD\n1 GEDC\n2 VERS 7.0\n0 @a@ INDI\n1 NAME Ava\n0 @b@ INDI\n1 NAME Ben\n0 TRLR")?
         let s = open_local(temp.path(),"",path,"")?
-        change_member(mut s,0)?
+        edit_member(mut s,0,0)?
         show_list(mut s)
         s.list_input = "  Cousins  "
         apply_list_action(mut s,.Rename)?
@@ -54,15 +53,65 @@ test "named lists retain separate memberships, names and the selected filter" {
         assert !s.list_error.is_empty()
         s.list_input = "Grandparents"
         apply_list_action(mut s,.Create)?
-        assert !s.graph.listed && s.local.members.is_empty()
-        change_member(mut s,1)?
+        assert s.graph.listed && s.local.members.contains(0)
+        assert s.lists.page is .Edit && s.lists.index == 1
+        open_lists(mut s,.Add(1),0)
+        apply_list_action(mut s,.Add { index: 1, person: 1 })?
+        assert s.graph.nodes[0].placed && !s.graph.nodes[1].placed
+        apply_list_action(mut s,.Select(1))?
+        assert s.graph.listed && s.graph.nodes[1].placed
         let other = open_local(temp.path(),"","",s.local.id)?
         assert other.local.list_name == "Grandparents"
-        assert other.local.list_names.len() == 2
+        assert other.local.lists.len() == 2
         show_list(mut other)
         assert other.graph.nodes[1].placed && !other.graph.nodes[0].placed
         apply_list_action(mut other,.Select(0))?
         assert other.local.list_name == "Cousins"
         assert other.graph.nodes[0].placed && !other.graph.nodes[1].placed
     }
+}
+
+test "bottom list picker opens management, editor and profile choices" {
+    let s = initial(sample())
+    s.local.lists.push(PeopleList { name: "Cousins", key: "first", people: [0] })
+    s.local.lists.push(PeopleList { name: "Neighbours", key: "second" })
+    let sh = ui.Window.headless(.Dark)
+    let w = ui.Scene.open<Msg>(512,1100.0,720.0)
+    w.prefer(.Instant)
+    let root = ui.key("window")
+    let dialog = root.child("listShade").child("lists")
+    let _ = w.step_with(s,mut sh,ui.OutlineText {},draw)
+    let .Some(button) = w.rect_of(root.child("root").child("controls").child("filters").child("listView")) else { assert false; return }
+    w.input_with(mut s,.Down { x: button.x+8.0,y: button.y+8.0 },draw,dispatch)
+    w.input_with(mut s,.Up { x: button.x+8.0,y: button.y+8.0 },draw,dispatch)
+    let _ = w.step_with(s,mut sh,ui.OutlineText {},draw)
+    assert s.lists.page is .Choose
+    let .Some(first) = w.rect_of(dialog.child("options").child("list0")) else { assert false; return }
+    let .Some(manage) = w.rect_of(dialog.child("manage")) else { assert false; return }
+    assert first.y+first.h <= manage.y && manage.y+manage.h <= button.y
+    w.input_with(mut s,.Down { x: manage.x+6.0,y: manage.y+6.0 },draw,dispatch)
+    w.input_with(mut s,.Up { x: manage.x+6.0,y: manage.y+6.0 },draw,dispatch)
+    let _ = w.step_with(s,mut sh,ui.OutlineText {},draw)
+    assert s.lists.page is .Manage
+    let .Some(create) = w.rect_of(dialog.child("name").child("create")) else { assert false; return }
+    let .Some(panel) = w.rect_of(dialog) else { assert false; return }
+    assert create.x+create.w <= panel.x+panel.w
+    let .Some(edit) = w.rect_of(dialog.child("options").child("list0").child("edit")) else { assert false; return }
+    w.input_with(mut s,.Down { x: edit.x+6.0,y: edit.y+6.0 },draw,dispatch)
+    w.input_with(mut s,.Up { x: edit.x+6.0,y: edit.y+6.0 },draw,dispatch)
+    let _ = w.step_with(s,mut sh,ui.OutlineText {},draw)
+    assert s.lists.page is .Edit
+    assert w.rect_of(dialog.child("people0").child("person0").child("membership")).is_some()
+    let .Some(search) = w.rect_of(dialog.child("search")) else { assert false; return }
+    w.input_with(mut s,.Down { x: search.x+8.0,y: search.y+8.0 },draw,dispatch)
+    w.input_with(mut s,.Up { x: search.x+8.0,y: search.y+8.0 },draw,dispatch)
+    w.input_with(mut s,.Key { key: .Char('b') },draw,dispatch)
+    assert s.lists.search.query == "b"
+    let _ = w.step_with(s,mut sh,ui.OutlineText {},draw)
+    assert w.rect_of(dialog.child("people0").child("person1").child("membership")).is_some()
+    open_lists(mut s,.Add(0),0)
+    let profile = ui.Scene.open<Msg>(512,1100.0,720.0)
+    let _ = profile.step_with(s,mut sh,ui.OutlineText {},draw)
+    assert profile.rect_of(dialog.child("options").child("list0").child("added")).is_some()
+    assert profile.rect_of(dialog.child("options").child("list1").child("add")).is_some()
 }

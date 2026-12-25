@@ -344,9 +344,9 @@ function showProfile(name="Overview") {
     ? `Age ${Math.floor(end/10000)-Math.floor(start/10000)-Number(end%10000<start%10000)}` : ""
   const summary=[p.birth && `Born ${p.birth}`,p.death && `Died ${p.death}`,age,p.events?.find(e=>e.tag==="OCCU")?.value].filter(Boolean)
   if(summary.length) profile.append(element("small","life-summary",summary.join(" · ")))
-  const membership=element("button","panel-tool",memberAction())
-  membership.id="profileMembership"
-  membership.onclick=()=>changeMember(current,!members.has(current))
+  const membership=element("button","panel-tool","Add to list…")
+  membership.setAttribute("aria-haspopup","dialog")
+  membership.onclick=()=>manageLists(current)
   profile.append(membership)
   const tabs=element("div","profile-tabs")
   tabs.setAttribute("role","group")
@@ -550,7 +550,7 @@ function drawFan(root) {
   }
   fit()
 }
-const listDialog=$("peopleList")
+const listDialog=$("peopleList"), listMenu=$("listMenu")
 let lists=new PeopleLists(), members=new Set()
 function listKey() {
   return "branchfolk:list:"+JSON.stringify([access.actor,access.id])
@@ -561,116 +561,168 @@ function loadList() {
   lists=new PeopleLists(saved)
   members=lists.members(people)
   listDialog.close()
+  if(listMenu.matches(":popover-open")) listMenu.hidePopover()
   listCount()
 }
 function listCount() {
-  const label="List: "+lists.active.name+" ("+members.size+")"
-  $("listView").replaceChildren(element("span","",label))
-  $("listView").title="Filter by "+label
-  $("listCount").textContent=members.size+" selected"
-  $("listApply").disabled=!members.size
-  if($("profileMembership")) $("profileMembership").textContent=memberAction()
+  const label=filterMode==="list" ? lists.active.name+" ("+members.size+")" : "List"
+  $("listLabel").textContent=label
+  $("listView").title="Choose list · "+label
 }
-function memberAction() {
-  return (members.has(current) ? "Remove from " : "Add to ")+lists.active.name
-}
-function saveLists() {
+function saveLists(refresh=false) {
   try {
     localStorage.setItem(listKey(),JSON.stringify(lists))
   } catch { notice("List changes are available for this session only.") }
-  listCount()
-  if(filterMode==="list") {
-    if(members.size) showList()
-    else setFilter("all")
+  if(refresh) {
+    members=lists.members(people)
+    if(filterMode==="list") {
+      if(members.size) showList()
+      else setFilter("all")
+    }
   }
+  listCount()
 }
-function changeMember(i,checked) {
-  lists.setMember(people[i],checked)
-  if(checked) members.add(i)
-  else members.delete(i)
-  saveLists()
+function applyList(index) {
+  lists.selected=index
+  saveLists(true)
+  if(members.size) setFilter("list")
+  else editList(index)
 }
-function refreshLists() {
-  $("listSelect").replaceChildren(...lists.items.map((item,i)=>new Option(item.name,String(i))))
-  $("listSelect").selectedIndex=lists.selected
-  $("listForm").hidden=true
-  $("listSearch").value=""
-  $("membersOnly").checked=false
-  listResults()
+function listRow(name,detail,action,run) {
+  const row=element("button","list-row"), copy=element("span","copy")
+  copy.append(element("strong","",name),element("small","",detail))
+  row.append(copy,element("span","list-action",action))
+  row.onclick=run
+  return row
 }
-$("listSelect").onchange=()=>{
-  lists.selected=$("listSelect").selectedIndex
-  members=lists.members(people)
-  saveLists()
-  refreshLists()
+listMenu.addEventListener("beforetoggle",e=>{
+  if(e.newState!=="open") return
+  const rect=$("listView").getBoundingClientRect()
+  listMenu.style.left=Math.max(8,Math.min(rect.left,innerWidth-288))+"px"
+  listMenu.style.bottom=innerHeight-rect.top+6+"px"
+  listMenu.style.maxHeight=Math.max(80,rect.top-16)+"px"
+  const rows=$("listOptions")
+  rows.replaceChildren()
+  lists.items.forEach((item,index)=>{
+    const row=element("button","",item.name)
+    row.append(element("span","",item.ids.length ? String(item.ids.length) : "Empty"))
+    row.setAttribute("aria-pressed",String(filterMode==="list" && index===lists.selected))
+    row.onclick=()=>{
+      listMenu.hidePopover()
+      if(item.ids.length) applyList(index)
+      else editList(index)
+    }
+    rows.append(row)
+  })
+})
+$("manageLists").onclick=()=>{listMenu.hidePopover(); manageLists()}
+$("listClose").onclick=()=>listDialog.close()
+function listScreen(title) {
+  $("listTitle").textContent=title
+  for(const id of ["listForm","listSearch","listFooter"]) $(id).hidden=true
+  $("listActions").hidden=false
+  $("listActions").replaceChildren()
+  $("listResults").replaceChildren()
+  $("listResults").scrollTop=0
+  if(!listDialog.open) listDialog.showModal()
 }
-function editList(rename) {
+function listAction(text,run) {
+  const button=element("button","",text)
+  button.onclick=run
+  $("listActions").append(button)
+}
+function manageLists(person=null) {
+  listScreen(person===null ? "Manage lists" : "Add "+people[person].name+" to a list")
+  const results=$("listResults")
+  listAction("+ Create list",()=>nameList(null,person))
+  lists.items.forEach((item,index)=>{
+    const onList=person!==null && lists.has(people[person],index)
+    const row=listRow(item.name,item.ids.length+" "+(item.ids.length===1?"person":"people"),
+      person===null?"Edit":onList?"Added":"Add",()=>{
+        if(person===null) return editList(index)
+        lists.setMember(people[person],true,index)
+        saveLists(index===lists.selected)
+        manageLists(person)
+      })
+    row.disabled=onList
+    results.append(row)
+  })
+}
+function nameList(index,person=null) {
+  const rename=index!==null
   $("listForm").hidden=false
+  $("listActions").hidden=true
   $("listError").textContent=""
-  $("listSave").textContent=rename ? "Rename" : "Create"
-  $("listName").value=rename ? lists.active.name : ""
+  $("listSave").textContent=rename ? "Rename" : person===null ? "Create" : "Create & add"
+  $("listName").value=rename ? lists.items[index].name : ""
   $("listName").focus()
   $("listName").select()
+  $("listCancel").onclick=()=>{
+    $("listForm").hidden=true
+    $("listActions").hidden=false
+  }
   $("listForm").onsubmit=e=>{
     e.preventDefault()
-    const error=lists.nameList($("listName").value,rename)
+    const error=lists.nameList($("listName").value,index)
     if(error) {
       $("listError").textContent=error
       return
     }
-    members=lists.members(people)
+    const target=rename ? index : lists.items.length-1
+    if(person!==null) lists.setMember(people[person],true,target)
     saveLists()
-    refreshLists()
-    $("listSearch").focus()
+    if(person!==null) manageLists(person)
+    else editList(target)
   }
 }
-$("listNew").onclick=()=>editList(false)
-$("listRename").onclick=()=>editList(true)
-$("listCancel").onclick=()=>{ $("listForm").hidden=true }
-function listResults() {
-  const results=$("listResults"), only=$("membersOnly").checked
-  let ids=findPeople(people,$("listSearch").value)
-  if(only) ids=ids.filter(i=>members.has(i))
-  else if(!$("listSearch").value.trim()) {
-    ids=[...new Set([current,...members,...ids])]
+function editList(index) {
+  listScreen(lists.items[index].name)
+  listAction("← Lists",()=>manageLists())
+  listAction("Rename",()=>nameList(index))
+  const search=$("listSearch"), results=$("listResults")
+  search.hidden=false
+  search.value=""
+  $("listFooter").hidden=false
+  $("listApply").onclick=()=>{listDialog.close();applyList(index)}
+  const selected=lists.members(people,index)
+  function count() {
+    $("listCount").textContent=selected.size+(selected.size===1?" member":" members")
+    $("listApply").disabled=!selected.size
   }
-  results.replaceChildren()
-  results.scrollTop=0
-  if(!ids.length) results.textContent=only && !members.size ? "Uncheck “On this list only” to add people." : "No matching people"
-  const more=element("button","","Show more")
-  let offset=0
-  function page() {
-    more.remove()
-    for(const i of ids.slice(offset,offset+50)) {
-      const p=people[i], row=element("label"), check=element("input"), copy=element("span","copy")
-      check.type="checkbox"
-      check.checked=members.has(i)
-      check.onchange=()=>{
-        changeMember(i,check.checked)
-        if(only) listResults()
+  function render() {
+    const query=search.value.trim()
+    const ids=query ? findPeople(people,query) : [...selected]
+    results.replaceChildren()
+    results.scrollTop=0
+    if(!ids.length) results.textContent=query ? "No matching people" : "Search above to add the first person."
+    const more=element("button","","Show more")
+    let offset=0
+    function page() {
+      more.remove()
+      for(const i of ids.slice(offset,offset+50)) {
+        const p=people[i]
+        const row=listRow(p.name,[p.birth,p.id].filter(Boolean).join(" · "),selected.has(i)?"Remove":"Add",()=>{
+          const add=!selected.has(i)
+          lists.setMember(p,add,index)
+          if(add) selected.add(i)
+          else selected.delete(i)
+          saveLists(index===lists.selected)
+          count()
+          if(!query) return render()
+          row.lastChild.textContent=add?"Remove":"Add"
+        })
+        results.append(row)
       }
-      copy.append(element("strong","",p.name),element("small","",[p.birth,p.id].filter(Boolean).join(" · ")))
-      row.append(check,copy)
-      results.append(row)
+      offset+=50
+      if(offset<ids.length) results.append(more)
     }
-    offset+=50
-    if(offset<ids.length) results.append(more)
+    more.onclick=page
+    page()
   }
-  more.onclick=page
-  page()
-}
-$("listView").onclick=()=>members.size ? setFilter("list") : $("chooseList").click()
-$("chooseList").onclick=()=>{
-  if(!scene) return
-  refreshLists()
-  listDialog.showModal()
-}
-$("listSearch").oninput=listResults
-$("membersOnly").onchange=listResults
-$("listClose").onclick=()=>listDialog.close()
-$("listApply").onclick=()=>{
-  listDialog.close()
-  setFilter("list")
+  search.oninput=render
+  count()
+  render()
+  search.focus()
 }
 function showList() {
   if(!members.has(current)) {
@@ -698,6 +750,7 @@ function switchView(useFan,filter=filterMode) {
   if(original) toggleOthers()
   if(!fan && filterMode==="all") treeCamera={x,y,scale,current,scene}
   filterMode=filter
+  listCount()
   fan=useFan?[]:null
   $("treeView").setAttribute("aria-pressed",String(!useFan))
   $("fanView").setAttribute("aria-pressed",String(useFan))
@@ -925,7 +978,7 @@ $("fullscreen").onclick = () => {
   setDetails(document.body.classList.contains("wide"))
 }
 document.addEventListener("keydown", e => {
-  if (e.key === "Escape" && !listDialog.open && !editorOpen() && !$("accountDialog").open && !document.querySelector(".photo-view[open]") && !command.open && !command.contains(e.target)) setDetails(false)
+  if (e.key === "Escape" && !listMenu.matches(":popover-open") && !listDialog.open && !editorOpen() && !$("accountDialog").open && !document.querySelector(".photo-view[open]") && !command.open && !command.contains(e.target)) setDetails(false)
 })
 let lastWidth = canvas.clientWidth, lastHeight = canvas.clientHeight
 function resizeCanvas() {

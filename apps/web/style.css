@@ -200,7 +200,7 @@ aside button.primary:hover{background:#103e30}
 .canvas-controls button{border:0;padding:0 9px;height:34px;font-size:13px;font-weight:600;white-space:nowrap;border-radius:8px}
 .canvas-controls button[aria-pressed=true]{background:var(--forest);color:white;box-shadow:inset 0 0 0 1px currentColor}
 #listView{min-width:0;max-width:162px}
-#chooseList,#others{padding:0;width:32px;flex:none;border-left:1px solid var(--line)}
+#others{padding:0;width:32px;flex:none;border-left:1px solid var(--line)}
 #others[hidden],.fan :is(.overview,#arrange){display:none}
 .zoom{left:auto;right:18px;bottom:18px}
 .hint{left:auto;right:184px;white-space:nowrap}
@@ -245,13 +245,16 @@ aside button.primary:hover{background:#103e30}
 .listActions :is(input,select){flex:1;min-width:0;padding:8px;border:1px solid var(--line);border-radius:8px;background:white;font:inherit;color:inherit}
 #listError:not(:empty){margin:0 20px 12px;color:#9b3426}
 #peopleList button{padding:8px 12px}
-#peopleList .only{display:flex;align-items:center;gap:8px;margin:14px 20px 0}
-#peopleList input[type=checkbox]{accent-color:var(--forest);width:18px;height:18px;flex:none}
-#listResults{height:min(42dvh,345px)}
-#listResults label{display:flex;align-items:center;gap:12px;padding:9px;border-radius:9px;cursor:pointer}
-#listResults label:hover,#listResults label:has(:checked){background:#e8f1e9}
-#listResults small{color:var(--muted)}
-#listResults button{width:100%}
+#listMenu{position:fixed;inset:auto;margin:0;width:min(280px,95vw);padding:5px;overflow:auto;background:var(--paper);color:var(--ink);border:1px solid var(--line);border-radius:12px;box-shadow:0 8px 30px #10241f26}
+#listView svg{flex:none;width:15px}
+#listMenu button,#listResults button{width:100%;border:0;text-align:left;padding:10px 12px;justify-content:space-between;overflow-wrap:anywhere}
+#listMenu [aria-pressed=true]{background:#e3eee6;font-weight:650}
+#listOptions button span,#listResults small{color:var(--muted);font-size:12px}
+#listMenu #manageLists{border-top:1px solid var(--line);border-radius:0;color:var(--forest);font-weight:600}
+#listTitle,#listResults .copy{overflow-wrap:anywhere;min-width:0}
+#listResults .copy{display:grid;gap:2px}
+#listResults .list-action{color:var(--forest);font-weight:600;flex:none}
+#listActions{justify-content:space-between}
 #addPerson{font-size:14px;width:auto;padding:0 12px;white-space:nowrap;font-weight:600;color:var(--forest)}
 .add-relatives{display:grid;grid-template-columns:1fr 1fr;gap:7px}
 .add-relatives button{padding:8px;color:var(--forest);font-weight:600}

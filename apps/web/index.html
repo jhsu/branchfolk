@@ -46,8 +46,7 @@
       <span>Filter</span>
       <button id="allView" aria-pressed="true" title="Clear the people filter">All</button>
       <button id="bloodlineView" aria-pressed="false" title="Show only this person’s direct ancestors and descendants">Bloodline</button>
-      <button id="listView" aria-pressed="false">List</button>
-      <button id="chooseList" aria-label="Choose or manage lists" title="Choose or manage lists" aria-haspopup="dialog"><svg viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></svg></button>
+      <button id="listView" aria-pressed="false" popovertarget="listMenu"><span id="listLabel">List</span><svg viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></svg></button>
     </div>
     <div class="traces" role="group" aria-label="Trace a family line">
       <span>Trace</span>
@@ -77,13 +76,13 @@
   <div id="results" role="listbox" aria-label="People"></div>
   <footer><span id="matches" role="status"></span><span>↑ ↓ Navigate &nbsp; ↵ Jump to person</span></footer>
 </dialog>
+<div id="listMenu" popover>
+  <div id="listOptions"></div>
+  <button id="manageLists">Manage lists…</button>
+</div>
 <dialog id="peopleList" aria-labelledby="listTitle">
   <div class="commandHead"><strong id="listTitle">People lists</strong><button id="listClose">Done</button></div>
-  <div class="listActions">
-    <select id="listSelect" aria-label="Selected list"></select>
-    <button id="listNew">New list</button>
-    <button id="listRename">Rename</button>
-  </div>
+  <div class="listActions" id="listActions"></div>
   <form id="listForm" hidden>
     <div class="listActions">
       <input id="listName" placeholder="List name" aria-label="List name" required>
@@ -92,10 +91,9 @@
     </div>
     <div role="alert" id="listError"></div>
   </form>
-  <input id="listSearch" type="search" placeholder="Name, initials or record ID" aria-label="Search people" autocomplete="off" autofocus>
-  <label class="only"><input id="membersOnly" type="checkbox"> On this list only</label>
+  <input hidden id="listSearch" type="search" placeholder="Search people to add" aria-label="Search people to add" autocomplete="off">
   <div id="listResults"></div>
-  <footer><span id="listCount" role="status"></span><button id="listApply" class="primary">Apply list filter</button></footer>
+  <footer id="listFooter" hidden><span id="listCount" role="status"></span><button id="listApply" class="primary">Apply list filter</button></footer>
 </dialog>
 <dialog id="editor" aria-labelledby="editorTitle"></dialog>
 <dialog id="accountDialog" aria-labelledby="accountTitle"></dialog>

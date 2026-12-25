@@ -6,7 +6,9 @@ priv enum Msg {
     Focus { index: u64 }
     Bloodline
     ClearFilter
-    ChooseList
+    Lists { page: ListPage, index: u64 }
+    ListSearch { value: str }
+    ListPage { start: u64 }
     ViewMode { fan: bool }
     Manage
     Library { action: LibraryAction }
@@ -43,11 +45,8 @@ priv enum Msg {
     Back
     Directory
     Member { index: u64 }
-    ManageLists
     ListName { value: str }
     ListAction { action: ListAction }
-    MembersOnly
-    ShowList
     Details
     ClosePanel
     Search { text: str }
@@ -94,10 +93,9 @@ priv struct State {
     history: Vec<u64> = []
     start: u64 = 0
     panel: bool = false
-    managing_lists: bool = false
+    lists: ListPanel = ListPanel {}
     list_input: str = ""
     list_error: str = ""
-    members_only: bool = false
     directory: bool = false
     query: str = ""
     matches: Vec<u64> = []
@@ -132,11 +130,9 @@ priv fn filter_directory(mut s: State, move text: str) {
     s.query = move text
     s.start = 0
     s.matches.clear()
-    if s.query.is_empty() && !s.members_only { return }
+    if s.query.is_empty() { return }
     let needle = std.text.lower(s.query)
-    let count = if s.members_only { s.local.members.len() } else { s.tree.people.len() }
-    for index in 0..count {
-        let i = if s.members_only { s.local.members[index] } else { index }
+    for i in 0..s.tree.people.len() {
         if needle.is_empty() { s.matches.push(i); continue }
         let alias_match = for alias in s.tree.people[i].aliases {
             if std.text.lower(alias).contains(needle) { break true }
@@ -235,14 +231,9 @@ priv fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
     s.gallery.dirty = true
     match move msg {
         .ClearFilter => clear_filter(mut s)
-        .ChooseList => {
-            if s.editing { return }
-            s.panel = true
-            s.directory = true
-            s.managing_lists = true
-            s.list_input = ""
-            s.list_error = ""
-        }
+        .Lists { page: page, index: index } => open_lists(mut s,page,index)
+        .ListSearch(text) => search_names(mut s.lists.search,s.tree,move text)
+        .ListPage(start) => s.lists.search.cursor = start
         .Bloodline => show_bloodline(mut s)
         .ViewMode(fan) => switch_view(mut s,fan)
         .Manage => ()
@@ -334,26 +325,11 @@ priv fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         }
         .Member(_) => ()
         .ListAction(_) => ()
-        .ManageLists => {
-            s.managing_lists = !s.managing_lists
-            s.list_input = ""
-            s.list_error = ""
-        }
         .ListName(value) => {
             s.list_input = move value
             s.list_error = ""
         }
-        .ShowList => {
-            if !s.editing { show_list(mut s) }
-        }
-        .MembersOnly => {
-            s.members_only = !s.members_only
-            let query = s.query.clone()
-            filter_directory(mut s,move query)
-        }
         .Directory => {
-            s.managing_lists = false
-            s.members_only = false
             let query = s.query.clone()
             filter_directory(mut s,move query)
             s.panel = true
@@ -389,28 +365,17 @@ priv fn sidebar(s: State, mut v: ui.View<Msg>, muted: ui.StyleId) {
     let .Some(person) = s.tree.people.get_view(s.focus) else { return }
     v.col("side", ui.Box { w: .Fixed(300.0), h: .Fill, gap: 16.0, pad: ui.Insets.all(20.0), style: v.style(ui.Style { bg: .Some(ui.Color.from_rgb(0x1d2c2b, 1.0)) }) }) { mut v =>
         v.row("heading", ui.Box { align: .Center }) { mut v =>
-            let title = if s.directory { if s.managing_lists { "People lists" } else if s.members_only { "List members" } else { "All people" } } else { "Person details" }
+            let title = if s.directory { "All people" } else { "Person details" }
             v.text("label", title, v.style(ui.Style { font: ui.Font { face: ui.FACE_SEMIBOLD, size_pt: 15.0 } }))
             v.space()
             v.button("close", "Close", .ClosePanel)
         }
         if s.directory {
-            if s.managing_lists { list_manager(s,mut v,muted); return }
-            v.row("chooseList",ui.Box { gap: 6.0, align: .Center }) { mut v =>
-                v.text_box("name",s.local.list_name,.Fill,.Hug,muted)
-                v.button("manage","Lists…",.ManageLists)
-            }
-            v.row("membership",ui.Box { gap: 6.0 }) { mut v =>
-                v.button("members",if s.members_only { "All people" } else { "Members (${s.local.members.len()})" },.MembersOnly)
-                if !s.local.members.is_empty() && !s.graph.listed { v.button("apply","Show list",.ShowList) }
-                if s.graph.listed { v.button("clear","Clear filter",.ClearFilter) }
-            }
             v.text("find", "Search by name or record ID", muted)
             v.field("search", "Search people", s.query, ui.FieldSpec {}) { move text => .Search(move text) }
-            let total = if s.query.is_empty() && !s.members_only { s.tree.people.len() } else { s.matches.len() }
+            let total = if s.query.is_empty() { s.tree.people.len() } else { s.matches.len() }
             let end = std.num.min(s.start + 20, total)
-            if s.members_only && s.local.members.is_empty() { v.text("empty", "Use + List in All people to add someone.", muted) }
-            else if total == 0 { v.text("empty", "No matching people", muted) }
+            if total == 0 { v.text("empty", "No matching people", muted) }
             else { v.text("page", "${s.start + 1} – $end of $total", muted) }
             v.row("pages", ui.Box { gap: 8.0 }) { mut v =>
                 if s.start > 0 { v.button("prev", "Previous", .Page(s.start - 20)) }
@@ -418,10 +383,10 @@ priv fn sidebar(s: State, mut v: ui.View<Msg>, muted: ui.StyleId) {
             }
             v.scroll("list${s.start}", ui.Box { h: .Fill, gap: 6.0 }) { mut v =>
                 for index in s.start..end {
-                    let i = if s.query.is_empty() && !s.members_only { index } else { s.matches[index] }
+                    let i = if s.query.is_empty() { index } else { s.matches[index] }
                     v.row("row$i",ui.Box { gap: 6.0 }) { mut v =>
                         v.button_box("i$i", s.tree.people[i].name, .Fill, .Fixed(34.0), ui.StyleId.none(), .Focus(i))
-                        v.button("membership",if s.local.members.contains(i) { "Remove" } else { "+ List" },.Member(i))
+                        v.button("membership","+ List…",.Lists { page: .Add(i), index: 0 })
                     }
                 }
             }
@@ -438,7 +403,7 @@ priv fn sidebar(s: State, mut v: ui.View<Msg>, muted: ui.StyleId) {
                     }
                 }
                 if !s.generations.is_empty() { line_panel(s,mut v,muted); return }
-                v.button("membership",if s.local.members.contains(s.focus) { "Remove from ${s.local.list_name}" } else { "Add to ${s.local.list_name}" },.Member(s.focus))
+                v.button("membership","Add to list…",.Lists { page: .Add(s.focus), index: 0 })
                 if !compact {
                     if portrait(s,s.focus) is .Some(photo) {
                         v.row("photo",ui.Box { justify: .Center }) { mut v =>
@@ -469,6 +434,7 @@ priv fn draw(s: State, mut v: ui.View<Msg>) {
         draw_tree(s, mut v)
         if s.editing { editor_view(s,mut v) }
         else if s.finder.open { command_bar(s, mut v) }
+        else if !(s.lists.page is .Closed) { list_manager(s,mut v) }
         else {
             v.key(.Char('k'), ui.Mods { ctrl: true }, .Find)
             v.key(.Char('k'), ui.Mods { cmd: true }, .Find)
@@ -492,7 +458,7 @@ priv fn view_controls(s: State, cam: Camera, mut v: ui.View<Msg>, muted: ui.Styl
     let group = v.style(ui.Style { radius: 9.0, bg: .Some(ui.Color.from_rgb(0x1b302e,1.0)) })
     let controls = ui.Box { w: .Hug, gap: 2.0, align: .Center, pad: ui.Insets.all(3.0), style: group }
     let list_width: f32 = if v.width() >= 1100.0 { 164.0 } else if v.width() >= 960.0 { 115.0 } else { 62.0 }
-    let label = if s.local.list_name.is_empty() || list_width < 100.0 { "List" } else { "List: ${s.local.list_name}" }
+    let label = if !s.graph.listed || list_width < 100.0 { "List  ⌄" } else { "${s.local.list_name}  ⌄" }
     v.row("controls",ui.Box { h: .Fixed(48.0), gap: 7.0, align: .Center, pad: ui.Insets { left: 8.0, right: 8.0 } }) { mut v =>
         v.row("views",controls) { mut v =>
             v.text("label"," View ",muted)
@@ -503,8 +469,7 @@ priv fn view_controls(s: State, cam: Camera, mut v: ui.View<Msg>, muted: ui.Styl
             v.text("label"," Filter ",muted)
             v.button_box("allView","All",.Fixed(38.0),.Fixed(30.0),if !filtered(s) { active } else { idle },.ClearFilter)
             v.button_box("bloodlineView","Bloodline",.Fixed(84.0),.Fixed(30.0),if s.graph.bloodline { active } else { idle },.Bloodline)
-            v.button_box("listView",label,.Fixed(list_width),.Fixed(30.0),if s.graph.listed { active } else { idle },if s.local.members.is_empty() { .Directory } else { .ShowList })
-            v.button_box("chooseList","⌄",.Fixed(32.0),.Fixed(30.0),idle,.ChooseList)
+            v.button_box("listView",label,.Fixed(list_width+34.0),.Fixed(30.0),if s.graph.listed { active } else { idle },.Lists { page: .Choose, index: 0 })
         }
         if !s.editing {
             v.row("traces",controls) { mut v =>
