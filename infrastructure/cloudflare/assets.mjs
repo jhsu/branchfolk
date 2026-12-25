@@ -10,7 +10,7 @@ function copy(source,dest) {
   copyFileSync("../../"+source,path)
 }
 for (const file of [
-  "index.html","account.js","tree.js","find.js","layout.js","media.js","style.css","account.css",
+  "index.html","account.js","tree.js","person-form.js","editor.js","dates.js","find.js","lists.js","layout.js","media.js","style.css","account.css",
   "example.ged","media/clara.jpg","media/james.jpg","media/piano.wav","media/reunion.txt"
 ]) copy("apps/web/"+file,file)
 for (const file of ["favicon.png","apple-touch-icon.png","family-blood-192.png"])

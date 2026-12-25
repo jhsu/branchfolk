@@ -115,6 +115,25 @@ pub fn project(move tree: Tree, policy: Policy, actor: str) -> Tree {
         let p = tree.people[i].clone()
         p.editable = policy.role == "editor" && editable[i]
         p.suggestible = policy.role == "contributor" && editable[i]
+        p.addition = .None
+        p.associations = visible_associations(p.associations,visible,positions)
+        p.birth_witnesses = visible_associations(p.birth_witnesses,visible,positions)
+        p.death_witnesses = visible_associations(p.death_witnesses,visible,positions)
+        // Free text and identifiers can name relatives outside the viewer's scope.
+        p.fields = safe_fields(p.fields)
+        p.birth_fields = safe_fields(p.birth_fields)
+        p.death_fields = safe_fields(p.death_fields)
+        for name in mut p.names { name.parts = safe_fields(name.parts) }
+        p.partners = links(p.partners,visible,positions)
+        p.siblings = links(p.siblings,visible,positions)
+        let parent_links: Vec<Kinship> = []
+        for link in p.parent_links {
+            if !visible[link.person] { continue }
+            let item = link.clone()
+            item.person = positions[link.person]
+            parent_links.push(move item)
+        }
+        p.parent_links = move parent_links
         p.adoptive = links(p.adoptive,visible,positions)
         p.foster = links(p.foster,visible,positions)
         let events: Vec<LifeEvent> = []
@@ -123,6 +142,8 @@ pub fn project(move tree: Tree, policy: Policy, actor: str) -> Tree {
             if partners.len() != event.partners.len() { continue }
             let entry = event.clone()
             entry.partners = move partners
+            entry.witnesses = visible_associations(entry.witnesses,visible,positions)
+            entry.fields = safe_fields(entry.fields)
             events.push(move entry)
         }
         p.events = move events
@@ -154,4 +175,24 @@ pub fn project(move tree: Tree, policy: Policy, actor: str) -> Tree {
         }
     }
     result
+}
+
+priv fn visible_associations(items: Vec<Association>, visible: Vec<bool>, positions: Vec<u64>) -> Vec<Association> {
+    let result: Vec<Association> = []
+    for item in items {
+        if visible[item.person] {
+            let copy = item.clone()
+            copy.person = positions[item.person]
+            result.push(move copy)
+        }
+    }
+    result
+}
+
+priv fn safe_fields(fields: Vec<Attribute>) -> Vec<Attribute> {
+    fields.filter { f => public_field(f) }
+}
+
+priv fn public_field(f: Attribute) -> bool {
+    !f.path.starts_with("SOUR") && !f.path.contains("NOTE") && !f.path.starts_with("EXID") && !f.path.starts_with("REFN") && f.path != "UID"
 }

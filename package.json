@@ -1,0 +1,24 @@
+{
+  "name": "branchfolk",
+  "private": true,
+  "version": "0.1.0",
+  "scripts": {
+    "setup": "bash scripts/tasks.sh setup",
+    "dev": "bash scripts/tasks.sh dev",
+    "dev:web": "bash scripts/tasks.sh dev:web",
+    "dev:desktop": "bash scripts/tasks.sh dev:desktop",
+    "build:desktop": "bash scripts/tasks.sh build:desktop",
+    "build:web": "bash scripts/tasks.sh build:web",
+    "build:all": "bash scripts/tasks.sh build:all",
+    "test:all": "bash scripts/tasks.sh test:all",
+    "verify": "bash scripts/tasks.sh verify",
+    "deploy:staging": "bash scripts/tasks.sh deploy:staging",
+    "deploy:production": "bash scripts/tasks.sh deploy:production",
+    "keys:desktop": "bash scripts/release.sh keys",
+    "package:desktop": "bash scripts/release.sh package",
+    "release:desktop": "bash scripts/release.sh release",
+    "publish:desktop": "bash scripts/release.sh publish",
+    "publish:staging": "bash scripts/tasks.sh deploy:staging",
+    "publish:production": "bash scripts/tasks.sh deploy:production"
+  }
+}

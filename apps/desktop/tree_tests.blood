@@ -204,3 +204,58 @@ test "fan separators do not select a relative" {
         assert fan_hit(s.fan,cam,size,x,390.0).is_some()
     }
 }
+
+
+test "bloodline filters parent links, follows selection and restores the full layout" {
+    let s = initial(shared.Tree { people: [
+        shared.Person { id: "a", parents: [1,2], children: [4,6,7], partners: [3] },
+        shared.Person { id: "b", children: [0,5], parents: [8] },
+        shared.Person { id: "c", children: [0], parents: [8] },
+        shared.Person { id: "d", children: [4] },
+        shared.Person { id: "e", parents: [0,3], children: [9] },
+        shared.Person { id: "f", parents: [1] },
+        shared.Person { id: "g", parents: [0], parent_links: [shared.Kinship { person: 0, role: "FAMS", pedigree: "ADOPTED" }] },
+        shared.Person { id: "h", parents: [0], parent_links: [shared.Kinship { person: 0, role: "FAMS", status: "CHALLENGED" }] },
+        shared.Person { id: "i", children: [1,2] },
+        shared.Person { id: "j", parents: [4] },
+        shared.Person { id: "k" }
+    ] })
+    s.graph.nodes[3].x = 712.0
+    show_bloodline(mut s)
+    assert s.graph.ids.len() == 6 && s.graph.paths.len() == 6
+    assert s.graph.nodes[8].level == 2 && s.graph.nodes[9].level == -2
+    assert !s.graph.nodes[3].placed && !s.graph.nodes[5].placed
+    select_person(mut s,4,true,false)
+    assert s.graph.nodes[3].placed && s.graph.nodes[4].level == 0
+    switch_view(mut s,true)
+    assert s.fan[0].id == 4 && s.graph.bloodline
+    clear_filter(mut s)
+    assert !s.fan.is_empty() && s.graph.nodes[3].x == 712.0
+    show_bloodline(mut s)
+    select_person(mut s,10,true,true)
+    assert s.graph.ids.len() == 1
+    switch_view(mut s,false)
+    assert s.graph.bloodline
+    clear_filter(mut s)
+    assert s.graph.nodes[10].placed && !s.graph.bloodline
+}
+
+test "view toolbar groups filters in Tree and keeps zoom available in Bloodline" {
+    let s = initial(sample())
+    let sh = ui.Window.headless(.Dark)
+    let w = ui.Scene.open<Msg>(256,1024.0,720.0)
+    w.prefer(.Instant)
+    let controls = ui.key("window").child("root").child("controls")
+    let _ = w.step_with(s,mut sh,ui.OutlineText {},draw)
+    let .Some(views) = w.rect_of(controls.child("views")) else { assert false; return }
+    let .Some(filters) = w.rect_of(controls.child("filters")) else { assert false; return }
+    let .Some(zoom_box) = w.rect_of(controls.child("zoom")) else { assert false; return }
+    assert views.x+views.w <= filters.x && filters.x+filters.w <= zoom_box.x
+    assert zoom_box.x+zoom_box.w <= 1024.0
+    let .Some(button) = w.rect_of(controls.child("filters").child("bloodlineView")) else { assert false; return }
+    w.input_with(mut s,.Down { x: button.x+8.0, y: button.y+8.0 },draw,dispatch)
+    w.input_with(mut s,.Up { x: button.x+8.0, y: button.y+8.0 },draw,dispatch)
+    let _ = w.step_with(s,mut sh,ui.OutlineText {},draw)
+    assert s.graph.bloodline && w.rect_of(controls.child("traces").child("off")).is_some()
+    assert w.rect_of(controls.child("zoom").child("fit")).is_some()
+}

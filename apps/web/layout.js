@@ -2,7 +2,7 @@ export const W = 228, H = 88, STEP = W + 32, ROW = H + 106
 
 // Walk both directions once. A relative shared by several branches gets one
 // position. In inconsistent pedigrees the shortest path seeds the generation.
-export function layout(people, start) {
+export function layout(people, start, seeds = []) {
   const nodes = new Map(), rows = new Map(), edges = []
   const queue = []
   function add(id, level) {
@@ -12,8 +12,11 @@ export function layout(people, start) {
     queue.push(node)
   }
   add(start, 0)
+  for (const id of seeds) add(id,0)
   for (const node of queue) {
     const p = people[node.id]
+    for (const id of p.partners||[]) add(id,node.level)
+    for (const id of p.siblings||[]) add(id,node.level)
     for (const id of p.parents) add(id, node.level + 1)
     for (const id of p.children) add(id, node.level - 1)
   }
@@ -80,6 +83,18 @@ export function layout(people, start) {
   const scene={nodes,edges}
   route(scene)
   return scene
+}
+
+// Seed every component so isolated members also get a card.
+export function listLayout(people, members) {
+  const links = {}
+  for (const id of members) links[id] = {parents:[], children:[]}
+  for (const id of members) for (const parent of people[id].parents) {
+    if (!members.has(parent)) continue
+    links[id].parents.push(parent)
+    links[parent].children.push(id)
+  }
+  return layout(links, members.values().next().value, members)
 }
 
 export function bounds(nodes) {
@@ -251,18 +266,50 @@ export function directLine(people, root, kind) {
   return {kind,ancestors,descendants,cycle,scene:layout(Object.fromEntries(links),root)}
 }
 
+function birthParent(person, parent) {
+  const links=person.parent_links?.filter(link=>link.person===parent)
+  if (!links?.length) return !person.adoptive?.includes(parent) && !person.foster?.includes(parent)
+  return links.some(link=>(!link.pedigree || link.pedigree==="BIRTH") && (!link.status || link.status==="PROVEN"))
+}
+
+export function bloodline(people,root) {
+  // Separate walks prevent a parent's other children or a child's other parents
+  // from becoming part of the selected person's line.
+  const ids=new Set([root])
+  for (const direction of ["parents","children"]) {
+    const queue=new Set([root])
+    for (const id of queue) for (const next of people[id][direction]) {
+      if (direction==="parents" ? birthParent(people[id],next) : birthParent(people[next],id)) {
+        queue.add(next)
+        ids.add(next)
+      }
+    }
+  }
+  const links={}
+  for (const id of ids) links[id]={parents:[],children:[]}
+  for (const id of ids) for (const parent of people[id].parents) {
+    if (!ids.has(parent) || !birthParent(people[id],parent)) continue
+    links[id].parents.push(parent)
+    links[parent].children.push(id)
+  }
+  return layout(links,root)
+}
+
 // Upper and lower fans share one center. Each child inherits part of its
 // parent's arc, so descendants remain grouped even across households.
-export function familyFan(people,root) {
+export function familyFan(people,root,{members,birthOnly=false}={}) {
+  function relatives(id,down) {
+    return (down?people[id].children:people[id].parents).filter(p=>people[p] && p!==id &&
+      (!members || members.has(p)) && (!birthOnly || (down?birthParent(people[p],id):birthParent(people[id],p))))
+  }
   const sectors=[]
   function visit(id,depth,start,end,branch,path,down) {
     if(depth || !down) sectors.push({id,depth,start,end,branch,down})
     if(depth===3) return
-    const ids=(down?people[id].children:people[id].parents)
-      .filter(p=>people[p] && p!==id && !path.includes(p))
+    const ids=relatives(id,down).filter(p=>!path.includes(p))
     if(!ids.length) return
     // Reserve extra space for sibling groups in the next visible ring.
-    const weights=ids.map(p=>down && depth<2?Math.max(2,people[p].children.length):1)
+    const weights=ids.map(p=>down && depth<2?Math.max(2,relatives(p,true).length):1)
     const total=Math.max(down?1:2,weights.reduce((a,b)=>a+b,0))
     let used=0
     ids.forEach((p,i)=>{
@@ -271,7 +318,7 @@ export function familyFan(people,root) {
       visit(p,depth+1,left,start+(end-start)*used/total,depth?branch:i,[...path,id],down)
     })
   }
-  const {parents,children}=people[root]
+  const parents=relatives(root,false), children=relatives(root,true)
   const degrees=!children.length?60:!parents.length?180:children.length>=3?135:100
   const split=Math.PI/2-degrees*Math.PI/360
   // Keep the lower fan wide enough for siblings; leave two blank seams.

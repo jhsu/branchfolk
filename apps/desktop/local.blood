@@ -10,6 +10,10 @@ priv struct Local {
     remote: str = ""
     title: str = ""
     generation: str = ""
+    list_names: Vec<str> = []
+    list_name: str = "My list"
+    list_key: str = ""
+    members: Vec<u64> = []
     pending: u64 = 0
 }
 
@@ -18,6 +22,8 @@ priv fn local_schema(root: str) needs { database.Native, std.sys.Fs } fails { st
     errdefer database.Native.close()
     database.migrate("desktop")?
     copy_schema()?
+    database.exec("CREATE TABLE IF NOT EXISTS people_lists(scope TEXT NOT NULL, name TEXT NOT NULL, key TEXT UNIQUE NOT NULL, selected INTEGER NOT NULL, PRIMARY KEY(scope,name))",[])?
+    database.exec("CREATE TABLE IF NOT EXISTS people_list(scope TEXT, person TEXT, PRIMARY KEY(scope,person))",[])?
     database.exec("CREATE TABLE IF NOT EXISTS folders(tree TEXT PRIMARY KEY REFERENCES trees(id), path TEXT NOT NULL)", [])?
 }
 
@@ -45,12 +51,16 @@ priv fn local_access(mut tree: shared.Tree, owner: str, digest: str) needs { std
 }
 
 priv fn open_local(root: str, owner: str, file: str, existing: str) -> State needs { database.Native, std.sys.Random, std.sys.Clock, std.sys.Fs, std.sys.Env } fails { std.sys.IoError } {
+    let source = if existing.is_empty() { std.sys.Fs.read(file)? } else { [] }
+    load_local(root,owner,file,existing,source,false)?
+}
+
+priv fn load_local(root: str, owner: str, file: str, existing: str, source: [u8], created: bool) -> State needs { database.Native, std.sys.Random, std.sys.Clock, std.sys.Fs, std.sys.Env } fails { std.sys.IoError } {
     local_schema(root)?
     defer database.Native.close()
     let local = Local { root: root.clone(), owner: owner.clone(), id: existing.clone() }
     let tree = shared.Tree { people: [] }
     if existing.is_empty() {
-        let source = std.sys.Fs.read(file)?
         local.digest = std.enc.hex_str(std.crypto.sha256(source))
         local.id = database.existing(owner,local.digest)?
         if local.id.is_empty() {
@@ -60,8 +70,8 @@ priv fn open_local(root: str, owner: str, file: str, existing: str) -> State nee
             database.preserve(local.id,source)?
         }
         let cwd = std.sys.Env.var("PWD") ?? ""
-        let path = std.path.join(cwd,file)
-        local.folder = std.path.parent(path) ?? ""
+        let path = if file.starts_with("/") { file.clone() } else { std.path.join(cwd,file) }
+        if !created { local.folder = std.path.parent(path) ?? "" }
         database.exec("INSERT OR REPLACE INTO folders VALUES(?,?)",[local.id.clone(),local.folder.clone()])?
     } else {
         local.digest = database.one("SELECT digest FROM trees WHERE owner=? AND id=?", [owner.clone(),existing.clone()])?
@@ -71,6 +81,7 @@ priv fn open_local(root: str, owner: str, file: str, existing: str) -> State nee
     if tree.people.is_empty() { tree = database.load(local.id,true)? }
     local.pending = std.num.parse_u64(database.one("SELECT count(*) FROM pending JOIN changes USING(operation) WHERE tree=?", [local.id.clone()])?) ?? 0
     overlay(mut tree,mut local)?
+    read_members(mut local,tree)?
     database.commit()?
     local_access(mut tree,owner,local.digest)
     let state = initial(move tree)
@@ -79,6 +90,7 @@ priv fn open_local(root: str, owner: str, file: str, existing: str) -> State nee
 }
 
 priv fn save_local(mut s: State) -> str needs { database.Native, std.sys.Random, std.sys.Clock, std.sys.Fs, std.sys.Env } fails { std.sys.IoError } {
+    if !s.adding.is_empty() { return save_addition(mut s)? }
     database.begin(s.local.root)?
     defer database.Native.close()
     if s.local.id.is_empty() && !s.local.copy.is_empty() { return save_draft(mut s)? }
@@ -98,6 +110,71 @@ priv fn save_local(mut s: State) -> str needs { database.Native, std.sys.Random,
     let refs = s.tree.people[i].media.clone()
     s.tree.people[i] = tree.people[i].clone()
     s.tree.people[i].media = move refs
+    shared.refresh_lineage(mut s.tree)
     s.local.pending += 1
+    ""
+}
+
+priv fn save_addition(mut s: State) -> str needs { database.Native, std.sys.Random, std.sys.Clock, std.sys.Fs, std.sys.Env } fails { std.sys.IoError } {
+    if s.picker.busy { return "Wait for sync to finish." }
+    if !s.tree.admin { return "Tree administrator required." }
+    // Queue the normalized profile as the base for any subsequent offline edit.
+    let preview = shared.Tree { people: [shared.Person { id: "", editable: true }] }
+    let invalid = shared.update_details(mut preview,0,s.draft)
+    if !invalid.is_empty() { return invalid }
+    let parental = s.adding == "parent" || s.adding == "child" || s.adding == "sibling"
+    let parents: Vec<str> = []
+    if s.adding == "child" || s.adding == "sibling" {
+        for i in s.co_parents { parents.push(s.tree.people[i].id.clone()) }
+    }
+    let a = shared.Addition {
+        key: database.uuid()?, relation: s.adding.clone(), details: shared.details(preview.people[0]),
+        pedigree: if parental { s.pedigree.clone() } else { "" }, parents: move parents,
+        anchor: if s.adding == "person" { "" } else { s.tree.people[s.focus].id.clone() }
+    }
+    database.begin(s.local.root)?
+    defer database.Native.close()
+    let id = s.local.id.clone()
+    let n = s.tree.people.len()
+    let uid = ""
+    let generation = s.local.generation.clone()
+    if id.is_empty() {
+        let key = s.local.copy.clone()
+        let replica = saved_copy(key)?
+        if !replica.tree.admin || database.one("SELECT generation FROM copies WHERE key=? AND profile=?",[key.clone(),profile_key(s)])? != generation {
+            return "Reopen this tree before editing."
+        }
+        let error = shared.add_person(mut replica.tree,a)
+        if !error.is_empty() { return error }
+        uid = database.uuid()?
+        replica.tree.people[n].uid = uid.clone()
+        let d = shared.details(replica.tree.people[n])
+        let patch = shared.Patch { id: replica.tree.people[n].id.clone(), base: d.clone(), details: move d, addition: .Some(a.clone()) }
+        database.exec("INSERT INTO drafts VALUES(?,?,?,?)",[key.clone(),patch.id.clone(),database.uuid()?,std.json.encode(patch)])?
+        database.exec("UPDATE copies SET snapshot=?,generation=generation+1 WHERE key=?",[std.json.encode(replica),key.clone()])?
+        generation = database.one("SELECT generation FROM copies WHERE key=?",[key.clone()])?
+    } else {
+        let tree = database.load(id,false)?
+        local_access(mut tree,s.local.owner,s.local.digest)
+        if !tree.admin || tree.people.len() != n { return "Reopen this tree before editing." }
+        let actor = tree.actor.clone()
+        let error = database.append_person(id,mut tree,a,actor,true)?
+        if !error.is_empty() { return error }
+        uid = tree.people[n].uid.clone()
+    }
+    database.commit()?
+    let _ = shared.add_person(mut s.tree,a)
+    s.tree.people[n].uid = move uid
+    if !id.is_empty() {
+        s.tree.people[n].version = 1
+        for i in 0..n { if s.tree.people[i].id == a.anchor || a.parents.contains(s.tree.people[i].id) { s.tree.people[i].version += 1 } }
+    }
+    s.local.generation = move generation
+    s.local.pending += 1
+    s.adding = ""
+    switch_view(mut s,false)
+    s.graph = layout(s.tree,n)
+    select_person(mut s,n,true,true)
+    s.gallery.dirty = true
     ""
 }

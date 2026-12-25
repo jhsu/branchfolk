@@ -1,11 +1,25 @@
 import {test, expect} from "bun:test"
-import {familyFan, layout, directLine, bounds, route, connector, W, H} from "./layout.js"
+import {bloodline, familyFan, layout, listLayout, directLine, bounds, route, connector, W, H} from "./layout.js"
 
 function family(parents) {
   const people = parents.map(ids => ({parents:ids, children:[]}))
   people.forEach((p,i) => p.parents.forEach(id => people[id].children.push(i)))
   return people
 }
+
+test("list shows disconnected members and only links between selected people", () => {
+  const people=family([[1,2],[3],[],[],[]])
+  const members=new Set([0,2,3,4])
+  const {nodes,edges}=listLayout(people,members)
+  expect([...nodes.keys()]).toEqual([...members])
+  expect(edges.map(e=>[e.from.id,e.to.id])).toEqual([[0,2]])
+  expect(nodes.get(2).y).toBeLessThan(nodes.get(0).y)
+  members.delete(2)
+  expect(listLayout(people,members).edges).toHaveLength(0)
+  members.add(1)
+  expect(listLayout(people,members).edges).toHaveLength(2)
+  expect(layout(people,0).nodes.size).toBe(4)
+})
 
 test("shared ancestor, siblings and isolated records", () => {
   const people = family([[1,2],[3],[3],[],[1],[]])
@@ -162,4 +176,27 @@ test("the two fan directions have a visible gap on both sides",()=>{
   const down=fan.filter(n=>n.down)
   expect(down[0].start-up.at(-1).end).toBeGreaterThan(.2)
   expect(up[0].start+2*Math.PI-down.at(-1).end).toBeGreaterThan(.2)
+})
+
+test("bloodline walks both ways without branching into siblings or co-parents",()=>{
+  const people=family([[1,2],[3],[3],[],[1],[0,6],[],[5],[7],[8],[0],[0],[0]])
+  people[0].partners=[6]
+  people[0].siblings=[4]
+  people[10].parent_links=[{person:0,pedigree:"ADOPTED"}]
+  people[11].parent_links=[{person:0,status:"CHALLENGED"}]
+  people[12].parent_links=[{person:0,pedigree:"FOSTER"}]
+  const scene=bloodline(people,0)
+  expect([...scene.nodes.keys()].sort()).toEqual([0,1,2,3,5,7,8,9])
+  expect(scene.edges.length).toBe(8)
+  expect(scene.nodes.get(9).level).toBe(-4)
+  expect([...bloodline(people,10).nodes.keys()]).toEqual([10])
+  expect(bloodline(family([[1],[0],[1]]),0).nodes.size).toBe(3)
+})
+
+test("fan filters follow visible links, including birth status in both directions",()=>{
+  const people=family([[1,2],[3],[],[],[0],[0]])
+  people[0].adoptive=[2]
+  people[5].foster=[0]
+  expect(familyFan(people,0,{birthOnly:true}).map(n=>n.id)).toEqual([0,1,3,4])
+  expect(familyFan(people,0,{members:new Set([0,2,3,5])}).map(n=>n.id)).toEqual([0,2,5])
 })

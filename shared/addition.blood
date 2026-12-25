@@ -1,0 +1,66 @@
+namespace shared
+
+@derive(std.Json)
+pub struct Addition {
+    pub key: str
+    pub anchor: str = ""
+    pub relation: str
+    // Chosen by the person adding them: the type of parent link, and any
+    // other parents of the new child or sibling (record IDs).
+    pub pedigree: str = ""
+    pub parents: Vec<str> = []
+    pub details: Details
+}
+
+// A sibling need not share both parents. Record only the relationship given;
+// never infer a second parent, marriage, sex or biological lineage.
+pub fn add_person(mut tree: Tree, a: Addition) -> str {
+    if a.key.len() != 36 { return "Invalid person identifier." }
+    for c in a.key.chars() {
+        if !(c >= '0' && c <= '9' || c >= 'a' && c <= 'f' || c == '-') { return "Invalid person identifier." }
+    }
+    let n = tree.people.len()
+    let anchor = n
+    let id = "@BF${a.key}@"
+    for i in 0..n {
+        if tree.people[i].id == id { return "Person already exists." }
+        if tree.people[i].id == a.anchor { anchor = i }
+    }
+    let kinds: Vec<str> = ["person","parent","child","partner","sibling"]
+    if !kinds.contains(a.relation) { return "Unknown relationship." }
+    if a.relation == "person" {
+        if !a.anchor.is_empty() { return "Unexpected relative." }
+    } else if anchor == n { return "Select an existing relative." }
+    let parents: Vec<u64> = []
+    if !a.parents.is_empty() && a.relation != "child" && a.relation != "sibling" { return "Unexpected parents." }
+    for id in a.parents {
+        let found = n
+        for i in 0..n { if tree.people[i].id == id { found = i } }
+        if found == n || (found == anchor && a.relation == "sibling") { return "Select existing parents." }
+        unique(mut parents,found)
+    }
+    if parents.len() > 15 || !known_pedigree(a.pedigree) { return "Check the parent links." }
+    let single = Tree { people: [Person { id: move id, editable: true, addition: .Some(a.clone()) }] }
+    let error = update_details(mut single,0,a.details)
+    if !error.is_empty() { return error }
+    tree.people.push(single.people[0].clone())
+    if a.relation == "person" { return "" }
+    if a.relation == "parent" || a.relation == "child" {
+        let child = if a.relation == "parent" { anchor } else { n }
+        let parent = if child == n { anchor } else { n }
+        let failed = set_parent(mut tree,child,parent,a.pedigree)
+        if !failed.is_empty() { return failed }
+    } else if a.relation == "partner" {
+        tree.people[anchor].partners.push(n)
+        tree.people[n].partners.push(anchor)
+    } else {
+        tree.people[anchor].siblings.push(n)
+        tree.people[n].siblings.push(anchor)
+    }
+    for parent in parents {
+        let failed = set_parent(mut tree,n,parent,a.pedigree)
+        if !failed.is_empty() { return failed }
+    }
+    if !a.pedigree.is_empty() { derive_lineage(mut tree) }
+    ""
+}

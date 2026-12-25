@@ -88,3 +88,130 @@ test "linking offers creation only for a new local original" {
         assert s.picker.locals[0].matching && !can_create(s.picker.locals[0])
     }
 }
+
+test "offline additions keep reciprocal links, profile edits and creation order" {
+    provide { std.sys.Host, database.Native } {
+        let temp = std.r#test.TempDir.with_prefix("family-add")?
+        defer temp.close_quiet()
+        let path = std.path.join(temp.path(),"test.ged")
+        std.sys.write_text(path, "0 HEAD\n1 GEDC\n2 VERS 7.0\n0 @i@ INDI\n1 NAME Ava\n0 TRLR")?
+        let s = open_local(temp.path(),"",path,"")?
+        for relation in ["parent","child","partner","sibling","person"] {
+            begin_add(mut s,relation)
+            assert !save_local(mut s)?.is_empty()
+            s.draft.name = "New $relation"
+            assert save_local(mut s)?.is_empty()
+            assert s.graph.nodes[s.focus].placed
+        }
+        begin_edit(mut s)
+        s.draft.name = "Changed"
+        assert save_local(mut s)?.is_empty()
+        let saved = open_local(temp.path(),"","",s.local.id)?
+        assert saved.tree.people.len() == 6
+        assert saved.tree.people[0].parents.contains(1)
+        assert saved.tree.people[1].children.contains(0)
+        assert saved.tree.people[2].parents.contains(1)
+        assert saved.tree.people[2].partners.contains(3)
+        assert saved.tree.people[4].siblings.contains(3)
+        assert saved.tree.people[5].name == "Changed"
+        assert saved.local.pending == 6
+        database.begin(temp.path())?
+        defer database.Native.close()
+        let row = Choice { link: true, local: s.local.id.clone(), remote: shared.Remote { id: "remote", title: "Tree", role: "owner", count: 1, digest: s.local.digest.clone() } }
+        let pull = prepare_pull(mut row,"user")?
+        assert pull.additions.len() == 5
+        assert pull.edits.len() == 1
+    }
+}
+
+test "downloaded additions survive an old server and sync with later edits" {
+    provide { std.sys.Host, database.Native } {
+        let temp = std.r#test.TempDir.with_prefix("family-new-draft")?
+        defer temp.close_quiet()
+        let path = std.path.join(temp.path(),"test.ged")
+        std.sys.write_text(path,"0 HEAD\n1 GEDC\n2 VERS 7.0\n0 @i@ INDI\n1 NAME Ava\n0 TRLR")?
+        let s = open_local(temp.path(),"",path,"")?
+        s.connection.user = "owner"
+        let replica = shared.Replica { id: "remote", role: "owner", revision: 0, tree: s.tree.clone() }
+        replica.tree.bundled = true
+        let row = Choice { remote: shared.Remote { id: "remote", title: "Test", count: 1, role: "owner" } }
+        database.begin(temp.path())?
+        {
+            defer database.Native.close()
+            apply_pull(mut row,replica,profile_key(s))?
+        }
+        let copy = open_copy(s,row.key)?
+        copy.connection.user = "owner"
+        begin_add(mut copy,"child")
+        copy.draft.name = "New"
+        assert save_local(mut copy)?.is_empty()
+        begin_edit(mut copy)
+        copy.draft.name = "Updated"
+        assert save_local(mut copy)?.is_empty()
+        database.begin(temp.path())?
+        {
+            defer database.Native.close()
+            let pull = prepare_pull(mut row,"owner")?
+            assert pull.additions.len() == 1 && pull.edits.len() == 1
+            assert (try apply_pull(mut row,replica,profile_key(s))).is_err()
+            assert shared.add_person(mut replica.tree,pull.additions[0]).is_empty()
+            replica.tree.people[1].name = "Updated"
+        }
+        assert open_copy(s,row.key)?.local.pending == 1
+        auto_apply(mut s,mut row,replica)?
+        let result = open_copy(s,row.key)?
+        assert result.local.pending == 0 && result.tree.people[1].name == "Updated"
+    }
+}
+
+test "co-parents are saved with a child and server relationship changes reach a linked import" {
+    provide { std.sys.Host, database.Native } {
+        let temp = std.r#test.TempDir.with_prefix("family-links")?
+        defer temp.close_quiet()
+        let path = std.path.join(temp.path(),"test.ged")
+        std.sys.write_text(path,"0 HEAD\n1 GEDC\n2 VERS 7.0\n0 @A@ INDI\n1 NAME Ada\n1 SEX F\n0 @B@ INDI\n1 NAME Ben\n1 SEX M\n0 @F@ FAM\n1 HUSB @B@\n1 WIFE @A@\n1 MARR\n0 TRLR")?
+        let s = open_local(temp.path(),"",path,"")?
+        s.connection.user = "owner"
+        begin_add(mut s,"child")
+        assert s.co_parents == [1]
+        s.draft.name = "Cal"
+        s.pedigree = "BIRTH"
+        assert save_local(mut s)?.is_empty()
+        assert s.tree.people[2].parents == [0,1] && s.tree.people[1].children == [2]
+        // Versions match the database, so the co-parent is still editable.
+        select_person(mut s,1,true,true)
+        begin_edit(mut s)
+        s.draft.name = "Benedict"
+        assert save_local(mut s)?.is_empty()
+        let row = Choice { link: true, local: s.local.id.clone(), remote: shared.Remote { id: "remote", title: "Tree", role: "owner", count: 3, digest: s.local.digest.clone() } }
+        let replica = shared.Replica { id: "remote", role: "owner", revision: 3, tree: s.tree.clone() }
+        replica.tree.bundled = true
+        for p in mut replica.tree.people { p.uid = "server-${p.id}" }
+        let touched: Vec<u64> = []
+        assert shared.relate(mut replica.tree,2,shared.Relation { other: "server-@B@", relation: "parent", pedigree: "ADOPTED" },mut touched).is_empty()
+        let before = replica.tree.people[0].events.clone()
+        assert shared.change_couple_event(mut replica.tree,0,before,shared.CoupleEvent { index: .Some(0), event: shared.LifeEvent { tag: "MARR", date: "1931" } },mut touched).is_empty()
+        database.begin(temp.path())?
+        {
+            defer database.Native.close()
+            let pull = prepare_pull(mut row,"owner")?
+            assert pull.additions[0].parents == ["@B@"]
+            let older = replica.clone()
+            let .Some(a) = older.tree.people[2].addition.clone() else { assert false; return }
+            a.parents = []
+            older.tree.people[2].addition = .Some(move a)
+            assert (try apply_pull(mut row,older,profile_key(s))).is_err()
+        }
+        database.begin(temp.path())?
+        {
+            defer database.Native.close()
+            let _ = prepare_pull(mut row,"owner")?
+            apply_pull(mut row,replica,profile_key(s))?
+        }
+        let saved = open_local(temp.path(),"","",s.local.id)?
+        assert saved.tree.people[2].adoptive == [1] && saved.tree.people[2].paternal.is_empty()
+        assert saved.tree.people[0].events[0].date == "1931" && saved.tree.people[1].events[0].date == "1931"
+        assert saved.tree.people[0].uid == s.tree.people[0].uid
+        assert saved.tree.people[1].name == "Benedict" && saved.local.pending == 0
+    }
+}

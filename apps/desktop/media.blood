@@ -87,6 +87,7 @@ priv fn open_media(tree: shared.Tree, folder: str, obj: u64, index: u64) -> str 
 priv fn launch(move state: State) -> u8 needs { ui.WindowHost, std.sys.Fs, std.sys.Process, Photos, Device, database.Native, std.sys.Random, std.sys.Clock, std.sys.Env } {
     let runner = ui.app.Runner.open<u64, Msg>()
     defer runner.close()
+    let started = false
     runner.wake_now()
     while runner.next(
         mut state,
@@ -100,8 +101,26 @@ priv fn launch(move state: State) -> u8 needs { ui.WindowHost, std.sys.Fs, std.s
             } else if msg is .Manage {
                 if s.editing { s.connection.notice = "Finish editing first." }
                 else { manage(mut s,false,mut cmds) catch { std.sys.IoError { .. } => sync_failure(mut s) } }
+            } else if msg is .Library(action) {
+                library_action(mut s,action.clone(),mut cmds) catch {
+                    std.sys.IoError { .. } => s.picker.message = "Could not complete this action. Check file access and local storage."
+                }
             } else if msg is .Pick { action, index } {
                 pick(mut s,action,index,mut cmds) catch { std.sys.IoError { .. } => sync_failure(mut s) }
+            } else if msg is .OpenMap { url } {
+                let command = std.sys.command("/usr/bin/open")
+                std.sys.arg(mut command,url)
+                let opened: Option<std.sys.Output> = try std.sys.Process.run(command)
+                if opened.is_none() { s.connection.notice = "Could not open OpenStreetMap." }
+            } else if msg is .ChooseDate { field, initial } {
+                if s.editing && !s.picker.open {
+                    let buf = Vec.zeroed_u8(16)
+                    let n = Photos.choose_date(std.bytes.of_str(initial),mut buf)
+                    if n > 0 {
+                        let value = std.text.from_utf8(buf.slice(0,n)) ?? ""
+                        if !value.is_empty() { update(mut s,.Draft { field: field, value: move value },mut cmds) }
+                    }
+                }
             } else if msg is .AttachMedia {
                 s.media_notice = choose_attachment(mut s) catch { std.sys.IoError { .. } => "Cannot attach file." }
             } else if msg is .OpenMedia { object, file } {
@@ -124,10 +143,10 @@ priv fn launch(move state: State) -> u8 needs { ui.WindowHost, std.sys.Fs, std.s
                         manage(mut s,false,mut cmds) catch { std.sys.IoError { .. } => sync_failure(mut s) }
                     }
                     if action == 2 { s.auto_sync = AutoSync { scheduled: s.auto_sync.scheduled } }
-                    if action == 2 && !s.local.copy.is_empty() {
+                    if action == 2 && (!s.local.copy.is_empty() || s.tree.people.is_empty()) {
                         let old = s.local.clone()
-                        let fresh = open_local(old.root,old.owner,"apps/web/example.ged","") ?? initial(shared.Tree { people: [shared.Person { id: "Disconnected" }] })
-                        replace_tree(mut s,move fresh)
+                        replace_tree(mut s,empty_library(old.root,old.owner))
+                        manage(mut s,false,mut cmds) catch { std.sys.IoError { .. } => sync_failure(mut s) }
                     }
                 }
             } else if msg is .CheckLink(attempt) {
@@ -136,6 +155,14 @@ priv fn launch(move state: State) -> u8 needs { ui.WindowHost, std.sys.Fs, std.s
                 if pending && !s.connection.user.is_empty() {
                     saved_account(mut s) catch { std.sys.IoError { .. } => s.connection.notice = "Offline login unavailable. Check local storage." }
                     manage(mut s,true,mut cmds) catch { std.sys.IoError { .. } => sync_failure(mut s) }
+                }
+            } else if msg is .ListAction(action) {
+                if !s.picker.open && !s.editing {
+                    apply_list_action(mut s,move action) catch { std.sys.IoError { .. } => s.list_error = "Could not save list." }
+                }
+            } else if msg is .Member(i) {
+                if !s.picker.open && !s.editing {
+                    change_member(mut s,i) catch { std.sys.IoError { .. } => s.connection.notice = "Could not save list membership." }
                 }
             } else if msg is .SaveDetails {
                 if s.editing {
@@ -146,19 +173,23 @@ priv fn launch(move state: State) -> u8 needs { ui.WindowHost, std.sys.Fs, std.s
                         filter_directory(mut s, move query)
                     }
                 }
-            } else { update(mut s, move msg, mut cmds) }
+            } else if !s.picker.open { update(mut s, move msg, mut cmds) }
             schedule_sync(mut s,mut cmds)
         },
     ) {
         if runner.has_open_error(1) { return 2 }
         if runner.window(1) is .Some(info) {
-            if !state.gallery.initialized { Photos.dock_icon() }
+            if !started {
+                Photos.dock_icon()
+                Photos.start_updates()
+                started = true
+            }
             let changed = false
             let _ = runner.with_window(1) { mut sh =>
                 for image in state.release { sh.release_image(image) }
                 state.release.clear()
                 let folder = if state.tree.bundled { state.scratch.clone() } else { state.local.folder.clone() }
-                changed = refresh_photos(mut state, folder, mut sh, info.w, info.h)
+                if !state.tree.people.is_empty() { changed = refresh_photos(mut state, folder, mut sh, info.w, info.h) }
             }
             if changed { runner.invalidate(1) }
         }

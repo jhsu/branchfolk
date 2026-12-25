@@ -1,0 +1,33 @@
+namespace shared
+
+priv fn people(names: Vec<str>) -> Tree {
+    let tree = Tree { people: [] }
+    for name in names { tree.people.push(Person { id: "@$name@", uid: name.clone(), name: name.clone() }) }
+    tree
+}
+
+test "a linked import receives relationships by record, not position" {
+    let remote = people(["A","B","C"])
+    let touched: Vec<u64> = []
+    assert relate(mut remote,2,Relation { other: "A", relation: "parent", pedigree: "ADOPTED" },mut touched).is_empty()
+    assert change_couple_event(mut remote,0,[],CoupleEvent { partner: "B", event: LifeEvent { tag: "MARR", date: "1930" } },mut touched).is_empty()
+    let local = people(["B","C","A"])
+    local.people[0].events.push(LifeEvent { tag: "OCCU", label: "Occupation", value: "Teacher", date: "1920" })
+    let changed = copy_relations(mut local,remote)
+    assert changed.len() == 3
+    assert local.people[1].parents == [2] && local.people[1].adoptive == [2]
+    assert local.people[1].parent_links[0].person == 2
+    assert local.people[2].children == [1] && local.people[2].partners == [0]
+    assert local.people[0].events.len() == 2 && local.people[0].events[0].value == "Teacher"
+    assert local.people[0].events[1].partners == [2]
+    assert copy_relations(mut local,remote).is_empty()
+}
+
+test "ancestor loops are refused through any generation" {
+    let tree = people(["A","B","C"])
+    let touched: Vec<u64> = []
+    assert relate(mut tree,0,Relation { other: "B", relation: "child" },mut touched).is_empty()
+    assert relate(mut tree,1,Relation { other: "C", relation: "child" },mut touched).is_empty()
+    assert !relate(mut tree,2,Relation { other: "A", relation: "child" },mut touched).is_empty()
+    assert tree.people[0].parents.is_empty() && tree.people[2].children.is_empty()
+}

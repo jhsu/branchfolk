@@ -14,6 +14,8 @@ priv struct Node {
 }
 
 priv struct Graph {
+    listed: bool = false
+    bloodline: bool = false
     links: Vec<Neighbors> = []
     paths: Vec<Route> = []
     nodes: Vec<Node> = []
@@ -56,9 +58,56 @@ priv fn layout(tree: shared.Tree, root: u64) -> Graph {
     while i < g.ids.len() {
         let id = g.ids[i]
         let level = g.nodes[id].level
+        for peer in tree.people[id].partners { enqueue(mut g,peer,level) }
+        for peer in tree.people[id].siblings { enqueue(mut g,peer,level) }
         for parent in tree.people[id].parents { enqueue(mut g,parent,level+1) }
         for child in tree.people[id].children { enqueue(mut g,child,level-1) }
         i += 1
+    }
+    arrange(mut g,tree,false,false)
+    g
+}
+
+priv fn birth_parent(child: shared.Person, parent: u64) -> bool {
+    let recorded = false
+    for link in child.parent_links {
+        if link.person != parent { continue }
+        recorded = true
+        if shared.birth_link(link) { return true }
+    }
+    !recorded && !child.adoptive.contains(parent) && !child.foster.contains(parent)
+}
+
+priv fn bloodline(tree: shared.Tree, root: u64) -> Graph {
+    let g = Graph { bloodline: true }
+    for _ in tree.people { g.nodes.push(Node {}) }
+    enqueue(mut g,root,0)
+    // Each walk has its own visited set so cycles cannot cut off the other walk.
+    for up in [true,false] {
+        let seen = Vec.filled(tree.people.len(),false)
+        seen[root] = true
+        let queue: Vec<u64> = [root]
+        let i: u64 = 0
+        while i < queue.len() {
+            let id = queue[i]
+            i += 1
+            let level = g.nodes[id].level
+            if up {
+                for parent in tree.people[id].parents {
+                    if seen[parent] || !birth_parent(tree.people[id],parent) { continue }
+                    seen[parent] = true
+                    queue.push(parent)
+                    enqueue(mut g,parent,level+1)
+                }
+            } else {
+                for child in tree.people[id].children {
+                    if seen[child] || !birth_parent(tree.people[child],id) { continue }
+                    seen[child] = true
+                    queue.push(child)
+                    enqueue(mut g,child,level-1)
+                }
+            }
+        }
     }
     arrange(mut g,tree,false,false)
     g
@@ -71,6 +120,7 @@ priv fn arrange(mut g: Graph, tree: shared.Tree, isolated: bool, maternal: bool)
     for id in g.ids {
         for parent in tree.people[id].parents {
             if !g.nodes[parent].placed { continue }
+            if g.bloodline && !birth_parent(tree.people[id],parent) { continue }
             if isolated && (shared.line_parent(tree.people[id],maternal) != .Some(parent) ||
                 g.nodes[parent].level != g.nodes[id].level+1) { continue }
             g.links[id].parents.push(parent)

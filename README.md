@@ -19,7 +19,28 @@ to move down, or Back to retrace your steps. Both canvases show the connected fa
 `Zhiyuan Lin` or `Daniel Lin` to open the same person. His children, Zoë Mei
 Bennett-Lin and Émile Jun Wei Bennett-Lin, also have Chinese names.
 
-Use **Tree** and **Fan** at the bottom left to switch views. Fan places
+The bottom toolbar shows the active choice in each group:
+
+- **View** switches between **Tree** and **Fan** without changing your filter or trace.
+- **Filter** shows **All**, **Bloodline**, or a named **List**. Click the list name
+  to apply it immediately. Choose **All** to clear the filter.
+- **Trace** highlights the **Paternal** or **Maternal** line. Choose **Off** to stop.
+
+Use the arrow beside **List** to switch, create, or rename lists. On the web,
+choose **New list**, name it, check people, then choose **Apply list filter**.
+On desktop, enter a name, choose **Create list**, use **+ List** beside each
+person, then choose **Show list**. A person can appear on several lists.
+Membership changes apply only to the selected list. Lists are saved locally per tree.
+
+Tree shows every list member, including disconnected people. Fan shows only
+members connected to the center through visible parent or child links.
+
+Bloodline shows the selected person and all their direct ancestors and
+descendants. Select another person to follow their bloodline. The view follows
+birth and unspecified parent links, skips adoptive, foster and disputed links,
+and shows each person once in Tree.
+
+Fan places
 the selected person in the center. The upper fan shows parents, grandparents
 and great-grandparents. Purple wedges below show children, grandchildren
 and great-grandchildren, grouped by parent. Each wedge follows a recorded parent connection;
@@ -31,7 +52,7 @@ keeps your manually arranged cards in the same connected family.
 On the web, **Switch trees** lists your active trees and trees shared with you.
 Search by title or ID and select a row to open it. The current tree appears
 first. **Add Bennett–Lin example** appears separately if you do not already
-own that original. On desktop, open without a file to see the example.
+own that original. On desktop, select **Open example** in Trees.
 Older saved examples keep their edits.
 
 - James Bennett and Amina Diallo had twins, Malik and Noor. After their
@@ -56,15 +77,15 @@ screens the panel sits below the canvas.
 From the workspace root, use Blood 0.0.22 and Xcode Command Line Tools on macOS:
 
 ```sh
-blood pkg fetch
+bun run setup
 apps/desktop/run.sh "/path/to/family.ged"
 # Or open a zipped tree with its media:
 apps/desktop/run.sh "/path/to/family.gedzip"
 ```
 
-Omit the file argument to see the example. The launcher builds the executable if missing.
-After source changes, rebuild with `blood build desktop.main --dev -o dist/branchfolk`.
-The development app `dist/Branchfolk.app` depends on the workspace and its sibling executable.
+Omit the file argument to open the tree picker. The launcher checks for changes on every run and uses Blood's build cache.
+The app bundle includes its executable, icons, example tree and media.
+See [Desktop distribution](#desktop-distribution) for signed releases.
 
 - Drag the background to pan, drag a card to reposition it, and scroll to zoom
   around the pointer. Select a card for the person's profile.
@@ -75,9 +96,9 @@ The development app `dist/Branchfolk.app` depends on the workspace and its sibli
 
 ### Maternal and paternal lines
 
-Select anyone, then choose **Maternal line** (purple) or **Paternal line**
+Select anyone, then choose **Maternal** (purple) or **Paternal**
 (gold). The tree highlights the direct line and the sidebar counts generations
-from the selection. Click a relative to trace from them. Use the **eye** to
+from the selection. Click a relative to trace from them. In the unfiltered Tree, use the **eye** to
 hide or restore other relatives, preserving card positions. Switch lines
 directly or choose **Stop tracing**.
 
@@ -136,7 +157,8 @@ use GEDZIP to store photos and other attachments with the tree.
 ### Storage and HTTP API
 
 The server uses `FAMILY_DATA` (default `.family-data`). Desktop uses
-`FAMILY_DESKTOP_DATA` (default `.family-desktop`). Keep each folder private:
+`FAMILY_DESKTOP_DATA` (development default `.family-desktop`; installed app
+default `~/Library/Application Support/Branchfolk`). Keep each folder private:
 the databases contain personal information and original files in plaintext.
 Back up each directory with the corresponding app stopped.
 
@@ -162,7 +184,17 @@ bookmarks resolve for the owner. Recreate sharing through the web interface.
 - `POST /api/trees/{id}/details` takes `revision`, person `id` and a complete
   `details` object with strings `name`, `birth`, `birthplace`, `death`,
   `deathplace` and boolean `deceased`. Dates support GEDCOM text. Updating
-  all fields is one revision with the same checks as a rename.
+  all fields is one revision with the same checks as a rename. Both forms
+  send `extended: true` with `sex`, `names`, `fields`, `birth_fields`,
+  `death_fields` and personal `events` in the details object. A legacy
+  six-field edit preserves the other records. Setting `snapshot: true` on
+  the request returns the updated, permission-filtered tree. Owners and
+  admins can also send `links` (`other` UID, `relation`, `pedigree`, `remove`)
+  and `couples` (`index` of a shared event or `partner` UID, `event`,
+  `remove`), with or without `details`. The request succeeds or fails whole.
+- `POST /api/trees/{id}/people` accepts a revision and an addition with a
+  UUID key, relation, anchor and the same details object. A standalone
+  person has relation `person` and an empty anchor.
 - `GET /api/trees/{id}/changes` returns the ordered edit history to tree owners and admins
   with revisions, actors and GEDCOM record IDs. Revisions start at zero
   for each tree and advance once per accepted edit.
@@ -240,6 +272,13 @@ Run `sh apps/server/test-google.sh` for an isolated mock-provider test.
 
 ### Offline desktop
 
+Launch without a file or click **Trees** in the footer. No login is required for local trees.
+
+- **New Tree** asks for a tree name and the first person’s full name. **Create Tree** saves it on this Mac.
+- **Import Tree** opens a file chooser for GEDCOM or GEDZIP. Importing identical content reopens the saved tree with its edits.
+- **Close Tree** returns to the picker. **Open** reopens a saved tree.
+- **Delete Tree** → **Delete permanently** removes the selected local tree, including edits and attachments. Original files and server trees stay intact. For a linked tree, close it and use **Remove copy** first. New and delete controls are available only in unrestricted local mode.
+
 Run `dist/branchfolk --list` to list local tree IDs and `dist/branchfolk --tree ID`
 to reopen one without the import file. Loose media still needs its folder.
 Select **Edit details → Save**. A transaction updates the person,
@@ -261,8 +300,11 @@ the entry directly. Some terminal sessions can display windows but cannot show K
 prompts. From the workspace root, run `apps/desktop/run.sh` to open a new instance through
 macOS LaunchServices in the graphical login session, then link again. The launcher
 forwards `FAMILY_SERVER`, `FAMILY_USER`, `FAMILY_PERMISSIONS` and `FAMILY_DESKTOP_DATA`.
-**Disconnect** revokes the temporary session without deleting a previous saved login. Set `FAMILY_SERVER` to change
-the default origin (`http://127.0.0.1:3070`). Once the hosted service is live, use `FAMILY_SERVER=https://branchfolk.com apps/desktop/run.sh`. Approval alone transfers only the list of eligible trees.
+**Disconnect** revokes the temporary session without deleting a previous saved login.
+Desktop links to **https://branchfolk.com** by default, including when opened from Finder.
+For local development, launch with `FAMILY_SERVER=http://localhost:3070 apps/desktop/run.sh`.
+The app uses `127.0.0.1` for localhost so browser approval and saved logins use the same origin.
+You can also set `FAMILY_SERVER` to another HTTPS origin. Approval alone transfers only the list of eligible trees.
 
 ### Syncing trees on macOS
 
@@ -363,35 +405,147 @@ over file titles. The reader retains `FORM` and `MEDI` metadata.
 - The shared reader resolves `INDI` and `FAM` records via `FAMC`, `FAMS`,
   `HUSB`, `WIFE`, and `CHIL`. It merges repeated links, skips void pointers,
   and counts unresolved references. Records without IDs get local labels.
-- The first populated `NAME` is the display name. Additional `NAME` values
-  and their `TRAN` translations appear under **Also known as** and are
-  searchable. Editing the display name preserves these imported alternatives.
-  All linked parent families appear together. Person details mark adoptive
-  and foster links. New imports also show marriage, engagement, divorce,
-  adoption, graduation, immigration, naturalization and custom events.
-- Citations and notes are ignored.
-  It does not validate the entire GEDCOM specification or convert older
-  GEDCOM versions.
+- **Overview** shows the editable display name, imported names and name parts,
+  the first profile note, personal facts and dated milestones. Nicknames, other names
+  and translations are searchable. The original spelling and name type remain
+  available when someone changes the display name.
+- **Timeline** includes individual and family events, occupations, residences,
+  religious milestones, education, migration, burial, custom `EVEN` and `FACT`
+  descriptions, dates, ages, witnesses, causes, agencies, addresses, place
+  translations and coordinates. Dates retain their original text. Ordering uses
+  the first four-digit year and recognized GEDCOM month/day; undated items
+  follow dated ones. Map links send coordinates to OpenStreetMap only on click.
+- **Family** links parents, children, partners, siblings and associates. Family
+  metadata keeps membership roles, pedigree, parentage status, adoption side
+  and family events. The profile also lists siblings who share a visible parent.
+- **Media** shows linked files and attachment controls. **Sources** and **Notes**
+  show imported source titles, pages, evidence quality, transcriptions, inline
+  notes and shared notes on people, names and events. The server reserves these
+  texts and external identifiers for tree owners and admins. Review sharing
+  settings before granting access: imported addresses and locations are visible
+  with the person, and GEDCOM `RESN` is not a Branchfolk permission.
+- **Edit details** and **Add person** open a wide editor with sections for
+  basics, names, the timeline, and notes and sources. On the web it also has
+  **Family**. Timeline, Notes and Sources in the sidebar have shortcuts to add
+  or edit entries. Nothing is written until you save. Tree owners and admins
+  can edit private fields. Witnessed events can be edited but not removed.
+  The profile limit is 512 KiB, with 128 KiB per attribute.
+- The web editor converts dates such as `April 14, 1988`, `about 1900` or
+  `1900–1910` to GEDCOM. Ambiguous dates such as `3/4/1950` stay as typed.
+- On the web, **Family** links existing people, unlinks them, and marks parents
+  as birth, adoptive or foster. Edits to a marriage or another shared event
+  appear on both partners. These changes require a tree owner or admin: they
+  affect other people and can change who a branch-based share includes.
+  Remove a couple’s shared events before unlinking them. Desktop shows shared
+  events read-only and receives relationship changes on sync.
+- A new child can include the other parent, and a new sibling can include
+  shared parents. Update the server before syncing these from desktop; an
+  older server is refused and the addition stays pending.
+- Extra fields use ordered JSON objects with GEDCOM paths, labels and values inside
+  the existing SQLite/D1 JSON text records. No database-specific JSONB encoding
+  is required. Shared note and source expansion is bounded at 16 MiB per import;
+  additional references retain their pointers.
+- Desktop and local servers preserve the exact input in `originals` unless
+  stored externally. Cloudflare uses private R2 for the original GEDCOM or
+  GEDZIP. Existing imports with originals are reindexed on upgrade. Reindexing
+  keeps edits, pending operations, media and stable IDs. Downloaded replicas
+  receive new fields on sync; raw imports are never sent as scoped snapshots.
+- The reader does not validate the entire GEDCOM specification or convert older
+  versions. Unsupported fields remain in the original import.
 - Duplicate individual/family IDs, missing headers or trailers, and families
   with more than 16 linked partners are rejected.
 
 ### Development
 
-`shared/` contains the Blood importer, relationship model and tests.
-`apps/desktop/` contains the native Blood UI. `database/` contains the shared SQLite adapter and migrations. `apps/server/` contains the Blood HTTP service. `apps/web/` contains the browser UI and example GEDCOM. Bun is only needed for JS and HTTP tests.
+Run these from the repository root on an Apple silicon Mac with macOS 15+,
+Xcode Command Line Tools, Blood 0.0.22, Bun, Node 24+ and Python 3. Install
+Docker with Linux AMD64 support for Cloudflare builds and deployments.
+The scripts select the Blood version used by `package.lock` and the container.
+If your default Blood is newer, install the pinned compiler with
+`blood toolchain install 0.0.22` and set `export BLOOD_TOOLCHAIN=0.0.22`
+when running Blood commands directly.
 
 ```sh
-blood test
-sh apps/server/build.sh
-bun test apps/web
-blood check
-blood lint
-blood build desktop.main --dev -o dist/branchfolk
-# Render the desktop example with the details panel open:
-mkdir -p dist/screenshots
-dist/branchfolk --preview-example
-dist/branchfolk --preview-example --command
+bun run setup            # check prerequisites and fetch locked dependencies
+bun dev                  # start the server and open the app against it; Ctrl-C stops the server
+bun run dev:web          # just the local server, http://127.0.0.1:3070
+bun run dev:desktop      # just the app, using FAMILY_SERVER or https://branchfolk.com
+bun run build:desktop    # dist/Branchfolk.app and the direct CLI dist/branchfolk
+bun run build:web        # local server and Cloudflare build
+bun run build:all        # both targets
+bun run test:all         # Blood, JavaScript and HTTP integration tests
+bun run verify           # tests, Blood checks, app build/smoke test, Worker type checks
 ```
+
+To render the example directly, run `mkdir -p dist/screenshots` then
+`dist/branchfolk --preview-example` or `dist/branchfolk --preview-example --command`.
+
+### Desktop distribution
+
+`bun run package:desktop` creates an ad hoc signed release build for local
+testing under `dist/local/<version>/`. Open the DMG and drag Branchfolk to
+Applications. The installed app stores trees in
+`~/Library/Application Support/Branchfolk/`. The development launcher keeps
+using `.family-desktop/` in this checkout. Opening a bundle directly from
+Finder uses Application Support. Set `FAMILY_DESKTOP_DATA` to override this.
+No existing trees are moved.
+
+For public releases, use a dedicated **public GitHub downloads repository**
+with an initial commit. Keep the source repository and family data private.
+Reserve the downloads repository's latest release for Branchfolk: Sparkle
+reads `releases/latest/download/appcast.xml` there.
+
+On the signing Mac, install a Developer ID Application certificate with its
+private key. Sign in with GitHub CLI (`gh auth login`), configure Apple
+credentials interactively, and create the Sparkle signing key once:
+
+```sh
+security find-identity -v -p codesigning
+xcrun notarytool store-credentials branchfolk
+bun run keys:desktop
+export APPLE_SIGN_IDENTITY='Developer ID Application: Your Name (TEAMID)'
+export APPLE_NOTARY_PROFILE=branchfolk
+export BRANCHFOLK_RELEASE_REPO=owner/branchfolk-downloads
+```
+
+Back up the Sparkle private key securely from Keychain. Reuse the same key,
+Apple team, bundle identifier and downloads URL for future updates. Never
+commit credentials. Before each release, bump `version` in `package.json`
+(stable `major.minor.patch`, minor and patch 0–99). The internal bundle
+version adds one to the major component so it is positive even before 1.0.
+
+```sh
+bun run release:desktop                     # verify, sign and notarize; no GitHub upload
+bun run publish:desktop --confirm-publish   # build the release and publish it as v<version>
+```
+
+Both commands submit the app and DMG to Apple, staple the tickets and
+produce a versioned DMG, SHA256SUMS and signed appcast in
+`dist/releases/<version>/`. Publish runs the entire process, so you can
+use it directly. Only these three files are uploaded. The distribution
+build asks for permission to check for updates automatically and adds
+**Check for Updates…** to the app menu. The local package has updates disabled.
+Test updates from an older installed release before announcing a new one.
+
+### GitHub Actions
+
+The Branchfolk workflow checks pull requests and main on a hosted Mac.
+Publishing is opt-in. Configure the following in the private source repository:
+
+- After the first local Cloudflare deployment for each environment, set the
+  `CLOUDFLARE_API_TOKEN` secret separately in `staging` and `production`.
+  Require reviewers on `production`, restrict both environments to `main`,
+  then set repository variable `ENABLE_WEB_DEPLOY=true`. Main pushes deploy
+  staging. Run the workflow manually on main with **production** selected to
+  stage the same commit and wait for environment approval before publishing.
+- For desktop releases, use a dedicated trusted Apple silicon runner labeled
+  `branchfolk-signing` with the tools above, an unlocked signing Keychain and
+  the same Sparkle key. Limit the runner to trusted workflows. Protect `v*`
+  tags and require reviewers for the `desktop-release` environment. Set
+  its three variables from the exports above and a `DOWNLOADS_TOKEN` secret
+  with contents write access only to the downloads repository. Enable
+  `ENABLE_DESKTOP_PUBLISH=true` at repository level. Push a protected tag
+  matching `v<version>` to publish. Keep this disabled for local-only signing.
 
 ### Private Cloudflare R2 storage
 
@@ -438,40 +592,31 @@ This uses disposable credentials and a temporary build, with no live bucket.
 
 Use Bun, Node 24+, Python 3, Docker with Linux AMD64 support, and a
 Cloudflare Workers Paid account with Containers, R2 and Secrets Store.
-Run these commands from the repository root. The package scripts prepare
-the UI allowlist before `cf` inspects the assets directory.
+Run from the repository root. After `bun run setup`, authenticate once
+with `(cd infrastructure/cloudflare && bunx cf auth login)`. Confirm the
+account owns branchfolk.com and check for conflicting DNS records.
 
 ```sh
-cd infrastructure/cloudflare
-bun install --frozen-lockfile
-bun run check
-bun run test:stack
-bun run deploy:staging --dry-run
-bun run deploy --dry-run
+bun run publish:staging --dry-run
+bun run publish:production --dry-run
+# These next two commands change live resources and may incur charges:
+bun run publish:staging                         # https://staging.branchfolk.com
+# Verify sign-in and an import on staging before continuing.
+bun run publish:production --confirm-production # https://branchfolk.com
 ```
 
-`bun run dev` serves `http://127.0.0.1:8787`. Its first-run code is
-`local-development-only-setup`. The stack test needs port 8787 free. It
-runs two separate local servers against disposable state to test recovery,
-sign-in, desktop sync and private media. The Docker smoke script separately
-tests a restricted `/health` mode.
-
-**Publish staging first.** Sign in with `bunx cf auth login` if needed.
-Confirm the account owns `branchfolk.com` and check for conflicting DNS
-records before publishing. These commands change live resources and may
-incur charges:
-
-```sh
-bun run deploy:staging         # https://staging.branchfolk.com
-# Verify /health, create a staging admin and test an import.
-bun run deploy                 # https://branchfolk.com
-```
+`deploy:staging` and `deploy:production` are aliases. Each live command checks
+types, runs the isolated stack test (Docker running, port 8787 free), performs
+a dry run, deploys and checks the target's /health response. A failed health
+check reports failure after deployment; it does not roll back database changes.
+Use `(cd infrastructure/cloudflare && bun run dev)` for the Worker emulator
+at http://127.0.0.1:8787. Its first-run code is `local-development-only-setup`.
 
 The deploy script pins the account, checks production Google credentials,
 creates a private bucket on first deploy, rejects public buckets, and
 generates a random `SETUP_CODE` Worker secret per environment. Read the
-code privately from `.cloudflare/bootstrap/staging.json` or
-`.cloudflare/bootstrap/production.json` in this directory. Create the first
+code privately from `infrastructure/cloudflare/.cloudflare/bootstrap/staging.json` or
+`infrastructure/cloudflare/.cloudflare/bootstrap/production.json`. Create the first
 administrator with the code, username and password, then remove the local
 file. Registration disables the code. Redeploys retain existing secrets.
 Dry runs skip remote provisioning.
@@ -486,9 +631,9 @@ Assets including the OAuth callback shell, and proxies `/api/*` and
 `/health` to Blood. Worker preview URLs are disabled.
 
 **Database layout.** The standalone local API uses `.family-data/family.sqlite3`
-and the native macOS app uses `.family-desktop/family.sqlite3`. Each works
+and the desktop development launcher uses `.family-desktop/family.sqlite3`. Each works
 offline and has its own migrations. Neither connects to D1 directly.
-`bun run dev` exercises the Cloudflare deployment with local D1 and R2
+`(cd infrastructure/cloudflare && bun run dev)` exercises the Cloudflare deployment with local D1 and R2
 emulators. Deploying does not upload any existing local data.
 
 Production uses `branchfolk-db` and staging uses `branchfolk-staging-db`.

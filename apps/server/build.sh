@@ -2,4 +2,4 @@
 set -eu
 cd "$(dirname "$0")/../.."
 mkdir -p dist
-blood build server.main --dev -o dist/family-server
+BLOOD_TOOLCHAIN=0.0.22 blood build server.main --dev -o dist/family-server

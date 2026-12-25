@@ -51,6 +51,22 @@ priv fn desktop_sync(req: http.Request, actor: User) -> http.Response needs { Bu
     }
     if !eligible(p) { return http.Response.status(403) }
     if input.uploads.len() > 1 || (!input.uploads.is_empty() && !input.object.is_empty()) { return http.Response.status(400) }
+    if !input.additions.is_empty() {
+        if !shared.full_access(p) || !input.object.is_empty() { return http.Response.status(403) }
+        let full = database.load(id,false)?
+        for a in input.additions {
+            let found = false
+            for person in full.people {
+                if person.id != "@BF${a.key}@" { continue }
+                if std.json.encode(person.addition) != std.json.encode(a) { return http.Response.status(409) }
+                found = true
+                break
+            }
+            if found { continue }
+            let error = database.append_person(id,mut full,a,actor.id,false)?
+            if !error.is_empty() { return http.Response.text(422,error) }
+        }
+    }
     let tree = shared.project(database.load(id,p.media || shared.full_access(p))?,p,actor.display)
     if tree.people.is_empty() { return http.Response.status(403) }
     let meta = database.info(id)?
@@ -62,20 +78,22 @@ priv fn desktop_sync(req: http.Request, actor: User) -> http.Response needs { Bu
         for edit in input.edits {
             let .Some(i) = indices.lookup(edit.id) else { return http.Response.status(403) }
             if !tree.people[i].editable { return http.Response.status(403) }
-            let before = std.json.encode(shared.details(tree.people[i]))
-            if before == std.json.encode(edit.details) { continue }
-            if before != std.json.encode(edit.base) { return http.Response.text(409,"Conflicting profile: ${edit.id}") }
+            if shared.matches_details(tree.people[i],edit.details) { continue }
+            if !shared.matches_details(tree.people[i],edit.base) { return http.Response.text(409,"Conflicting profile: ${edit.id}") }
             if !shared.update_details(mut tree,i,edit.details).is_empty() { return http.Response.status(422) }
             // Never persist redacted graph indices or media references.
             let full = database.decode<shared.Person>(database.one("SELECT record FROM people WHERE tree=? AND uid=?",[id.clone(),tree.people[i].uid.clone()])?)?
             let single = shared.Tree { people: [move full] }
             single.people[0].editable = true
-            let _ = shared.update_details(mut single,0,edit.details)
+            let submitted = edit.details.clone()
+            if !shared.full_access(p) && !shared.merge_scoped(mut submitted,single.people[0]) { return http.Response.status(403) }
+            if !shared.update_details(mut single,0,submitted).is_empty() { return http.Response.status(422) }
             let _ = database.record(id,mut single.people[0],actor.id,revision,false,true)?
             revision += 1
             tree.people[i].version = single.people[0].version
         }
     }
+    if !input.edits.is_empty() { tree = shared.project(database.load(id,p.media || shared.full_access(p))?,p,actor.display) }
     for item in input.uploads {
         let result = upload(id,actor,p,item)?
         if result.status >= 400 { return result }

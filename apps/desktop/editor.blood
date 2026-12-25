@@ -1,0 +1,133 @@
+namespace desktop
+
+// The profile sidebar is for reading. Editing gets a wide panel, with every
+// section one click away and a single draft that only Save writes.
+priv fn field_pair(mut v: ui.View<Msg>, key: str, a: str, left: str, first: DetailField, b: str, right: str, second: DetailField, muted: ui.StyleId) {
+    v.row(key,ui.Box { gap: 14.0 }) { mut v =>
+        v.col("a",ui.Box { gap: 6.0 }) { mut v =>
+            v.text("label",a,muted)
+            v.row("date",ui.Box { gap: 6.0, align: .Center }) { mut v =>
+                v.field("field",a,left,ui.FieldSpec {}) { move text => .Draft { field: first, value: move text } }
+                v.button("calendar","Calendar…",.ChooseDate { field: first, initial: left.clone() })
+            }
+        }
+        v.col("b",ui.Box { gap: 6.0 }) { mut v => detail_field(mut v,"field",b,right,second,muted) }
+    }
+}
+
+priv fn pills(mut v: ui.View<Msg>, key: str, options: Vec<Pill>) {
+    let on = v.style(ui.Style { radius: 7.0, bg: .Some(ui.Color.from_rgb(0x2f7a60,1.0)) })
+    let off = v.style(ui.Style { radius: 7.0, bg: .Some(ui.Color.from_rgb(0x253a36,1.0)), hover_bg: .Some(ui.Color.from_rgb(0x345b4e,1.0)) })
+    v.row(key,ui.Box { gap: 8.0 }) { mut v =>
+        for i in 0..options.len() {
+            let p = options[i]
+            v.button_box("$i",p.label,.Hug,.Fixed(32.0),if p.active { on } else { off },p.msg.clone())
+        }
+    }
+}
+
+priv struct Pill { label: str, active: bool, msg: Msg }
+
+// Where to edit an event shown on the timeline. Shared family events belong
+// to two records, so they have no page here.
+priv fn event_page(s: State, e: shared.LifeEvent) -> Option<FormPage> {
+    if e.tag == "BIRT" || e.tag == "DEAT" { return .Some(FormPage {}) }
+    if !shared.editable_event(e) { return .None }
+    let row: u64 = 0
+    let wanted = std.json.encode(e)
+    for item in s.tree.people[s.focus].events {
+        if !shared.editable_event(item) { continue }
+        if std.json.encode(item) == wanted { return .Some(FormPage { name: "Event", index: row }) }
+        row += 1
+    }
+    .None
+}
+
+priv fn relation_controls(s: State, mut v: ui.View<Msg>, muted: ui.StyleId) {
+    if s.adding.is_empty() || s.adding == "person" || s.adding == "partner" { return }
+    let anchor = s.tree.people[s.focus]
+    let list: Vec<u64> = if s.adding == "child" { anchor.partners.clone() } else if s.adding == "sibling" { anchor.parents.clone() } else { [] }
+    if s.adding != "sibling" || !list.is_empty() {
+        v.text("type","Type of parent link",muted)
+        let options: Vec<Pill> = []
+        for pair in [["Not specified",""],["Birth","BIRTH"],["Adoptive","ADOPTED"],["Foster","FOSTER"]] {
+            options.push(Pill { label: pair[0].clone(), active: s.pedigree == pair[1], msg: .Pedigree(pair[1].clone()) })
+        }
+        pills(mut v,"pedigree",options)
+    }
+    if list.is_empty() { return }
+    v.text("others",if s.adding == "child" { "Other parent" } else { "Shared parents" },muted)
+    let people: Vec<Pill> = []
+    for i in list {
+        let on = s.co_parents.contains(i)
+        people.push(Pill { label: if on { "✓  ${s.tree.people[i].name}" } else { s.tree.people[i].name.clone() }, active: on, msg: .CoParent(i) })
+    }
+    pills(mut v,"parents",people)
+}
+
+priv fn basics(s: State, mut v: ui.View<Msg>, muted: ui.StyleId) {
+    relation_controls(s,mut v,muted)
+    detail_field(mut v,"name","Display name",s.draft.name,.Name,muted)
+    v.text("sexLabel","Sex",muted)
+    let sexes: Vec<Pill> = []
+    for pair in [["Female","F"],["Male","M"],["Other","X"],["Unknown","U"],["Not recorded",""]] {
+        sexes.push(Pill { label: pair[0].clone(), active: s.draft.sex == pair[1], msg: .Draft { field: .Sex, value: pair[1].clone() } })
+    }
+    pills(mut v,"sex",sexes)
+    field_pair(mut v,"birth","Birth date  ·  14 APR 1988, ABT 1900",s.draft.birth,.Birth,"Birthplace",s.draft.birthplace,.Birthplace,muted)
+    pills(mut v,"deceased",[Pill { label: if s.draft.deceased { "✓  This person has died" } else { "This person has died" }, active: s.draft.deceased, msg: .Deceased(!s.draft.deceased) }])
+    if s.draft.deceased || !s.draft.death_fields.is_empty() || !s.draft.death.is_empty() || !s.draft.deathplace.is_empty() {
+        field_pair(mut v,"death","Death date",s.draft.death,.Death,"Place of death",s.draft.deathplace,.Deathplace,muted)
+    }
+}
+
+priv fn editor_view(s: State, mut v: ui.View<Msg>) {
+    let shade = v.style(ui.Style { overlay: true, blocks_input: true, bg: .Some(ui.Color.from_rgb(0x020c0a,0.62)) })
+    let panel = v.style(ui.Style { radius: 16.0, bg: .Some(ui.Color.from_rgb(0x1d2c2b,1.0)), border_w: 1.0, border: .Some(ui.Color.from_rgb(0x48625b,1.0)) })
+    let muted = v.style(ui.Style { color: .Some(ui.Color.from_rgb(0xabc5ba,1.0)) })
+    let primary = v.style(ui.Style { radius: 8.0, bg: .Some(ui.Color.from_rgb(0x28634f,1.0)), hover_bg: .Some(ui.Color.from_rgb(0x357c64,1.0)) })
+    let plain = v.style(ui.Style { radius: 8.0, hover_bg: .Some(ui.Color.from_rgb(0x29443d,1.0)) })
+    let person = s.tree.people[s.focus]
+    let title = if s.adding.is_empty() { person.name.clone() } else if s.adding == "person" { "New person" } else { "New ${s.adding} of ${person.name}" }
+    let current = if s.form.name == "Name" { "Names" } else if s.form.name == "Event" { "Events" } else { s.form.name.clone() }
+    let height = std.num.max(v.height()-70.0,320.0)
+    v.col("editShade",ui.Box { h: .Fill, align: .Center, justify: .Center, style: shade, pad: ui.Insets.all(16.0) }) { mut v =>
+        v.key(.Escape,ui.Mods {},.CancelEdit)
+        v.key(.Char('s'),ui.Mods { cmd: true },.SaveDetails)
+        v.col("editor",ui.Box { max_w: 920.0, h: .Fixed(std.num.min(height,740.0)), pad: ui.Insets.all(20.0), gap: 14.0, style: panel }) { mut v =>
+            v.row("heading",ui.Box { align: .Center }) { mut v =>
+                v.col("who",ui.Box { gap: 4.0 }) { mut v =>
+                    v.text("title",title,v.style(ui.Style { font: ui.Font { face: ui.FACE_SEMIBOLD, size_pt: 19.0 } }))
+                    v.text("role",if s.tree.admin { "${s.tree.actor} · Admin" } else { "${s.tree.actor} · You can edit this person’s details" },muted)
+                }
+            }
+            v.row("body",ui.Box { h: .Fill, gap: 20.0 }) { mut v =>
+                v.col("sections",ui.Box { w: .Fixed(168.0), h: .Fill, gap: 6.0 }) { mut v =>
+                    for pair in [["Person","Basics"],["Names","Names"],["Birth","Birth details"],["Death","Death details"],["Events","Timeline"],["Additional","Notes & sources"]] {
+                        if pair[0] == "Death" && !s.draft.deceased && s.draft.death_fields.is_empty() { continue }
+                        let count = match pair[0] { "Names" => s.draft.names.len(), "Events" => s.draft.events.len(), "Additional" => s.draft.fields.len(), _ => 0u64 }
+                        let label = if count > 0 { "${pair[1]}   $count" } else { pair[1].clone() }
+                        v.button_box(pair[0],label,.Fill,.Fixed(34.0),if pair[0] == current { primary } else { plain },go(pair[0],0))
+                    }
+                }
+                v.scroll("page${s.form.name}${s.form.index}${s.form.choosing}",ui.Box { h: .Fill, gap: 12.0, pad: ui.Insets { right: 12.0 } }) { mut v =>
+                    if s.form.name == "Person" { basics(s,mut v,muted) } else { extra_form(s,mut v,muted) }
+                }
+            }
+            v.row("actions",ui.Box { gap: 10.0, align: .Center }) { mut v =>
+                if s.discarding {
+                    v.text("ask","Discard your unsaved changes?",v.style(ui.Style { color: .Some(ui.Color.from_rgb(0xffda8f,1.0)) }))
+                    v.space()
+                    v.button("keep","Keep editing",.KeepEditing)
+                    v.button("discard","Discard",.Discard)
+                    return
+                }
+                if !s.edit_error.is_empty() { v.text("error",s.edit_error,v.style(ui.Style { color: .Some(ui.Color.from_rgb(0xffb4a0,1.0)) })) }
+                else if unsaved(s) { v.text("dirty","Unsaved changes",muted) }
+                v.space()
+                v.button_box("cancel","Cancel",.Hug,.Fixed(36.0),plain,.CancelEdit)
+                v.button_box("save",if s.adding.is_empty() { "Save changes" } else { "Add ${s.adding}" },.Hug,.Fixed(36.0),primary,.SaveDetails)
+            }
+        }
+    }
+}

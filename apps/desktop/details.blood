@@ -1,13 +1,44 @@
 namespace desktop
 
 @derive(Copy)
-priv enum DetailField { Name, Birth, Birthplace, Death, Deathplace }
+priv enum DetailField { Name, Birth, Birthplace, Death, Deathplace, Sex, Recorded, Label, Value, Date, Place, Attribute { index: u64, line: u64 } }
+
+priv fn begin_add(mut s: State, kind: str) {
+    if !s.tree.admin { return }
+    if !s.generations.is_empty() { toggle_line(mut s) }
+    switch_view(mut s,false)
+    clear_filter(mut s)
+    s.directory = false
+    s.panel = true
+    s.adding = kind.clone()
+    s.form = FormPage {}
+    s.edit_error = ""
+    s.draft = shared.details(shared.Person { id: "" })
+    s.discarding = false
+    s.pedigree = ""
+    s.co_parents = []
+    let anchor = s.tree.people[s.focus]
+    // Siblings usually share parents, and a sole partner is the likely other
+    // parent. The editor shows these choices so they can be changed.
+    if kind == "sibling" { s.co_parents = anchor.parents.clone() }
+    if kind == "child" && anchor.partners.len() == 1 { s.co_parents = anchor.partners.clone() }
+    s.editing = true
+}
 
 priv fn begin_edit(mut s: State) {
+    s.adding = ""
     if !s.tree.people[s.focus].editable { return }
     s.draft = shared.details(s.tree.people[s.focus])
+    s.discarding = false
+    s.form = FormPage {}
     s.edit_error = ""
     s.editing = true
+}
+
+priv fn unsaved(s: State) -> bool {
+    if !s.editing { return false }
+    let saved = if s.adding.is_empty() { shared.details(s.tree.people[s.focus]) } else { shared.details(shared.Person { id: "" }) }
+    std.json.encode(saved) != std.json.encode(s.draft)
 }
 
 priv fn detail_field(mut v: ui.View<Msg>, key: str, label: str, value: str, field: DetailField, muted: ui.StyleId) {
@@ -28,24 +59,17 @@ priv fn profile_controls(s: State, p: shared.Person, mut v: ui.View<Msg>, muted:
     let primary = v.style(ui.Style {
         radius: 8.0, bg: .Some(ui.Color.from_rgb(0x28634f, 1.0)), hover_bg: .Some(ui.Color.from_rgb(0x357c64, 1.0))
     })
-    if !s.editing {
-        let role = if s.tree.admin { "Admin" } else { "Can edit" }
-        v.text("user", "${s.tree.actor} · $role", muted)
-        v.button_box("edit", "Edit details", .Fill, .Fixed(36.0), primary, .EditDetails)
-        return
-    }
-    detail_field(mut v, "name", "Display name", s.draft.name, .Name, muted)
-    detail_field(mut v, "birth", "Birth date", s.draft.birth, .Birth, muted)
-    detail_field(mut v, "birthplace", "Birthplace", s.draft.birthplace, .Birthplace, muted)
-    let status = if s.draft.deceased { "Deceased: Yes" } else { "Deceased: No" }
-    v.button_box("deceased", status, .Fill, .Fixed(32.0), ui.StyleId.none(), .Deceased(!s.draft.deceased))
-    if s.draft.deceased || !s.draft.death.is_empty() || !s.draft.deathplace.is_empty() {
-        detail_field(mut v, "death", "Death date", s.draft.death, .Death, muted)
-        detail_field(mut v, "deathplace", "Place of death", s.draft.deathplace, .Deathplace, muted)
-    }
-    if !s.edit_error.is_empty() { v.text("error", s.edit_error, ui.StyleId.none()) }
-    v.row("actions", ui.Box { gap: 8.0, align: .Center }) { mut v =>
-        v.button_box("save", "Save", .Fixed(165.0), .Fixed(36.0), primary, .SaveDetails)
-        v.button("cancel", "Cancel", .CancelEdit)
+    let role = if s.tree.admin { "Admin" } else { "Can edit" }
+    v.text("user", "${s.tree.actor} · $role", muted)
+    v.button_box("edit", "Edit details", .Fill, .Fixed(36.0), primary, .EditDetails)
+    if s.tree.admin && s.section == "Family" {
+        v.text("addRelative","ADD RELATIVE",muted)
+        for pair in [["Parent","Partner"],["Sibling","Child"]] {
+            v.row(pair[0],ui.Box { gap: 8.0 }) { mut v =>
+                for kind in pair {
+                    v.button_box(kind,"+ $kind",.Fixed(126.0),.Fixed(32.0),ui.StyleId.none(),.AddPerson(std.text.lower(kind)))
+                }
+            }
+        }
     }
 }

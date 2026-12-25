@@ -27,3 +27,27 @@ test "tracing from another card restores the original layout and keeps the selec
     assert s.generations.is_empty()
     assert s.focus == 1 && s.graph.ids.len() == 3 && s.graph.nodes[0].x == 17.0
 }
+
+test "filters and tracing stay independent when switching between fan and tree" {
+    let s = initial(sample())
+    s.local.members = [0,1,3]
+    s.graph.nodes[2].x = 412.0
+    choose_line(mut s,false)
+    toggle_others(mut s)
+    assert isolated(s)
+    show_list(mut s)
+    assert !isolated(s) && s.graph.listed && s.generations.contains(1)
+    switch_view(mut s,true)
+    assert s.fan.len() == 2 && s.fan[1].id == 1
+    choose_line(mut s,true)
+    assert s.graph.listed && s.generations.contains(2)
+    show_bloodline(mut s)
+    assert s.fan.len() == 3 && s.graph.bloodline
+    toggle_line(mut s)
+    assert s.generations.is_empty() && s.graph.bloodline
+    show_list(mut s)
+    switch_view(mut s,false)
+    assert s.graph.listed && s.graph.nodes[3].placed
+    clear_filter(mut s)
+    assert s.graph.nodes[2].x == 412.0 && s.original_graph.is_none()
+}

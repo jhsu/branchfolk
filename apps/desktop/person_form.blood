@@ -1,0 +1,249 @@
+namespace desktop
+
+// A single draft spans all pages of both forms. Only Save writes it.
+priv struct FormPage {
+    name: str = "Person"
+    index: u64 = 0
+    choosing: bool = false
+}
+
+priv enum FormAction {
+    Page { page: FormPage }
+    Choose { key: str }
+    Remove { index: u64 }
+    DeleteRow
+    Line { index: u64 }
+}
+
+priv fn form_values(mut d: shared.Details, page: FormPage) -> Vec<shared.Attribute> {
+    match page.name {
+        "Name" => std.mem.take(mut d.names[page.index].parts)
+        "Event" => std.mem.take(mut d.events[page.index].fields)
+        "Birth" => std.mem.take(mut d.birth_fields)
+        "Death" => std.mem.take(mut d.death_fields)
+        _ => std.mem.take(mut d.fields)
+    }
+}
+
+priv fn put_form_values(mut d: shared.Details, page: FormPage, move values: Vec<shared.Attribute>) {
+    match page.name {
+        "Name" => d.names[page.index].parts = move values
+        "Event" => d.events[page.index].fields = move values
+        "Birth" => d.birth_fields = move values
+        "Death" => d.death_fields = move values
+        _ => d.fields = move values
+    }
+}
+
+priv fn blank_attribute(path: str) -> shared.Attribute {
+    shared.Attribute { path: path.clone(), label: shared.attribute_label(path), value: "" }
+}
+
+priv fn edit_form(mut s: State, move action: FormAction) {
+    if !s.editing { return }
+    let page = s.form.clone()
+    s.edit_error = ""
+    match move action {
+        .Page(next) => s.form = move next
+        .Choose(key) => {
+            if page.name == "Events" {
+                s.form = FormPage { name: "Event", index: s.draft.events.len() }
+                s.draft.events.push(shared.LifeEvent { label: shared.event_label(key), tag: move key })
+            } else if page.name == "Names" {
+                s.form = FormPage { name: "Name", index: s.draft.names.len() }
+                s.draft.names.push(shared.PersonalName { text: "", parts: [blank_attribute("GIVN"),blank_attribute("SURN"),blank_attribute("NICK"),blank_attribute("TYPE")] })
+            } else {
+                let values = form_values(mut s.draft,page)
+                values.push(blank_attribute(key))
+                put_form_values(mut s.draft,page,move values)
+                s.form.choosing = false
+            }
+        }
+        .Remove(i) => {
+            let values = form_values(mut s.draft,page)
+            let keep: Vec<shared.Attribute> = []
+            for j in 0..values.len() { if i != j { keep.push(values[j].clone()) } }
+            put_form_values(mut s.draft,page,move keep)
+        }
+        .Line(i) => {
+            let values = form_values(mut s.draft,page)
+            if i < values.len() { values[i].value.push("\n") }
+            put_form_values(mut s.draft,page,move values)
+        }
+        .DeleteRow => {
+            if page.name == "Name" {
+                let keep: Vec<shared.PersonalName> = []
+                for j in 0..s.draft.names.len() { if j != page.index { keep.push(s.draft.names[j].clone()) } }
+                s.draft.names = move keep
+                s.form = FormPage { name: "Names" }
+            } else if page.name == "Event" {
+                let keep: Vec<shared.LifeEvent> = []
+                for j in 0..s.draft.events.len() { if j != page.index { keep.push(s.draft.events[j].clone()) } }
+                s.draft.events = move keep
+                s.form = FormPage { name: "Events" }
+            }
+        }
+    }
+}
+
+priv fn edit_attribute(mut s: State, index: u64, line: u64, move text: str) {
+    let values = form_values(mut s.draft,s.form)
+    if index < values.len() {
+        let lines = values[index].value.split("\n")
+        if line < lines.len() {
+            lines[line] = move text
+            values[index].value = std.text.join(lines,"\n")
+            values[index].reference = ""
+        }
+    }
+    put_form_values(mut s.draft,s.form,move values)
+}
+
+priv fn attribute_rows(mut v: ui.View<Msg>, values: Vec<shared.Attribute>, muted: ui.StyleId) {
+    for i in 0..values.len() {
+        let item = values[i]
+        v.col("attr$i",ui.Box { gap: 4.0 }) { mut v =>
+            v.row("label",ui.Box { align: .Center }) { mut v =>
+                v.text("title",item.label,muted)
+                v.space()
+                if item.path.ends_with(".DATE") {
+                    v.button("calendar","Calendar…",.ChooseDate { field: .Attribute { index: i, line: 0 }, initial: item.value.clone() })
+                }
+                v.button("remove","Remove",.Form(.Remove(i)))
+            }
+            let lines = item.value.split("\n")
+            for j in 0..lines.len() {
+                v.field("line$j",item.label,lines[j],ui.FieldSpec {}) { move text => .Draft { field: .Attribute { index: i, line: j }, value: move text } }
+            }
+            if item.path.contains("NOTE") || item.path == "SOUR.DATA.TEXT" || item.path == "ADDR" {
+                v.button("line","+ Line",.Form(.Line(i)))
+            }
+        }
+    }
+}
+
+priv fn go(name: str, index: u64) -> Msg { .Form(.Page(FormPage { name: name.clone(), index: index })) }
+
+// Three or four choices per row instead of one long column.
+priv fn choice_grid(mut v: ui.View<Msg>, key: str, keys: Vec<str>, event: bool) {
+    let style = v.style(ui.Style { radius: 7.0, bg: .Some(ui.Color.from_rgb(0x29443d,1.0)), hover_bg: .Some(ui.Color.from_rgb(0x345b4e,1.0)) })
+    let start: u64 = 0
+    while start < keys.len() {
+        v.row("$key$start",ui.Box { gap: 8.0 }) { mut v =>
+            for i in start..std.num.min(start+4,keys.len()) {
+                let label = if event { shared.event_label(keys[i]) } else { shared.attribute_label(keys[i]) }
+                v.button_box(keys[i],label,.Fixed(158.0),.Fixed(32.0),style,.Form(.Choose(keys[i].clone())))
+            }
+        }
+        start += 4
+    }
+}
+
+priv fn options(s: State, mut v: ui.View<Msg>, muted: ui.StyleId) {
+    let page = s.form.name.clone()
+    if page == "Events" {
+        v.text("life","LIFE",muted)
+        choice_grid(mut v,"life",["RESI","OCCU","EDUC","GRAD","RETI","IMMI","EMIG","NATU","ADOP","BURI","CREM"],true)
+        v.text("couple","MARRIAGE (THIS PERSON’S RECORD ONLY)",muted)
+        choice_grid(mut v,"couple",["MARR","ENGA","DIV","ANUL","MARL","MARC","MARB","MARS","DIVF"],true)
+        v.text("faith","FAITH",muted)
+        choice_grid(mut v,"faith",["BAPM","CHR","CHRA","CONF","FCOM","BARM","BASM","BLES","ORDN","RELI"],true)
+        v.text("facts","FACTS & RECORDS",muted)
+        choice_grid(mut v,"facts",["NATI","TITL","DSCR","CAST","IDNO","PROP","NCHI","NMR","CENS","WILL","PROB"],true)
+        v.text("custom","ANYTHING ELSE",muted)
+        choice_grid(mut v,"custom",["EVEN","FACT"],true)
+        return
+    }
+    if s.tree.admin {
+        v.text("evidence","NOTES & SOURCES",muted)
+        let keys: Vec<str> = ["NOTE","SNOTE","SOUR","SOUR.PAGE","SOUR.QUAY","SOUR.DATA.TEXT","SOUR.DATA.DATE","SOUR.NOTE"]
+        if page == "Birth" || page == "Death" || page == "Event" { keys.push("PLAC.NOTE") }
+        choice_grid(mut v,"evidence",keys,false)
+    }
+    if page == "Name" {
+        v.text("parts","NAME PARTS",muted)
+        choice_grid(mut v,"parts",["TYPE","NPFX","GIVN","NICK","SPFX","SURN","NSFX","TRAN","TRAN.LANG","TYPE.PHRASE"],false)
+    } else if page == "Additional" {
+        v.text("other","OTHER DETAILS",muted)
+        choice_grid(mut v,"other",if s.tree.admin { ["NICK","UID","EXID","EXID.TYPE","REFN","REFN.TYPE","CREA.DATE","CHAN.DATE"] } else { ["NICK"] },false)
+    } else {
+        v.text("details","DETAILS",muted)
+        choice_grid(mut v,"details",["TYPE","TYPE.PHRASE","CAUS","AGE","AGNC","RELI","DATE.TIME","DATE.PHRASE","HUSB.AGE","WIFE.AGE"],false)
+        v.text("place","PLACE & ADDRESS",muted)
+        choice_grid(mut v,"place",["PLAC.FORM","PLAC.TRAN","PLAC.TRAN.LANG","PLAC.MAP.LATI","PLAC.MAP.LONG","ADDR","ADDR.ADR1","ADDR.ADR2","ADDR.ADR3","ADDR.CITY","ADDR.STAE","ADDR.POST","ADDR.CTRY"],false)
+    }
+}
+
+priv fn extra_form(s: State, mut v: ui.View<Msg>, muted: ui.StyleId) {
+    let page = s.form.name.clone()
+    let i = s.form.index
+    if s.form.choosing {
+        v.row("top",ui.Box {}) { mut v => v.button("back","‹ Back",go(page,i)) }
+        options(s,mut v,muted)
+        return
+    }
+    let pick: Msg = .Form(.Page(FormPage { name: page.clone(), index: i, choosing: true }))
+    let row = v.style(ui.Style { radius: 8.0, bg: .Some(ui.Color.from_rgb(0x253a36,1.0)), hover_bg: .Some(ui.Color.from_rgb(0x345b4e,1.0)) })
+    if page == "Names" {
+        v.text("about","Record birth, married, translated and other names.",muted)
+        for j in 0..s.draft.names.len() {
+            let n = s.draft.names[j]
+            v.button_box("name$j",if n.text.is_empty() { "Name ${j+1}" } else { n.text.clone() },.Fill,.Fixed(34.0),row,go("Name",j))
+        }
+        v.row("tools",ui.Box {}) { mut v => v.button("add","+ Add name",.Form(.Choose("NAME"))) }
+        return
+    }
+    if page == "Events" {
+        v.row("tools",ui.Box {}) { mut v => v.button("add","+ Add event or fact",move pick) }
+        for j in 0..s.draft.events.len() {
+            let e = s.draft.events[j]
+            let parts: Vec<str> = [e.label.clone()]
+            for text in [e.date,e.value,e.place] { if !text.is_empty() && text != "Y" { parts.push(text.clone()) } }
+            v.button_box("event$j",std.text.join(parts,"   ·   "),.Fill,.Fixed(34.0),row,go("Event",j))
+        }
+        if s.adding.is_empty() {
+            let shown = false
+            for j in 0..s.tree.people[s.focus].events.len() {
+                let e = s.tree.people[s.focus].events[j]
+                if shared.editable_event(e) { continue }
+                if !shown { v.text("shared","SHARED WITH A PARTNER  ·  Read-only on desktop",muted) }
+                shown = true
+                let names: Vec<str> = []
+                for partner in e.partners { names.push(s.tree.people[partner].name.clone()) }
+                v.text("linked$j","${e.label}   ${e.date}   ${std.text.join(names,", ")}",muted)
+            }
+        }
+        return
+    }
+    if page == "Name" || page == "Event" {
+        v.row("top",ui.Box { align: .Center }) { mut v =>
+            v.button("back",if page == "Name" { "‹ All names" } else { "‹ Timeline" },go(if page == "Name" { "Names" } else { "Events" },0))
+            v.space()
+            if page == "Event" && !s.draft.events[i].witness_key.is_empty() { v.text("keep","Witness links will be kept.",muted) }
+            else { v.button("delete","Remove ${std.text.lower(page)}",.Form(.DeleteRow)) }
+        }
+    }
+    if page == "Name" {
+        detail_field(mut v,"recorded","Full name (leave blank to build from the parts)",s.draft.names[i].text,.Recorded,muted)
+        attribute_rows(mut v,s.draft.names[i].parts,muted)
+    } else if page == "Event" {
+        let e = s.draft.events[i]
+        if e.tag == "EVEN" || e.tag == "FACT" { detail_field(mut v,"label","Name of this event or fact",e.label,.Label,muted) }
+        else { v.text("title",e.label,v.style(ui.Style { font: ui.Font { face: ui.FACE_SEMIBOLD, size_pt: 16.0 } })) }
+        field_pair(mut v,"when","Date  ·  14 APR 1988, ABT 1900",e.date,.Date,"Place",e.place,.Place,muted)
+        detail_field(mut v,"value",if e.tag == "OCCU" { "Occupation" } else { "Description" },e.value,.Value,muted)
+        attribute_rows(mut v,e.fields,muted)
+    } else if page == "Birth" { attribute_rows(mut v,s.draft.birth_fields,muted) }
+    else if page == "Death" { attribute_rows(mut v,s.draft.death_fields,muted) }
+    else {
+        if !s.tree.admin { v.text("private","Notes, sources and identifiers are only available to tree admins.",muted) }
+        attribute_rows(mut v,s.draft.fields,muted)
+    }
+    v.row("more",ui.Box { gap: 8.0 }) { mut v =>
+        if s.tree.admin {
+            v.button("note","+ Note",.Form(.Choose("NOTE")))
+            v.button("source","+ Source",.Form(.Choose("SOUR")))
+        }
+        v.button("field","+ Other detail",move pick)
+    }
+}

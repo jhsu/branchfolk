@@ -46,3 +46,43 @@ priv fn direct_line(tree: Tree, root: u64, maternal: bool) -> Lineage {
     }
     result
 }
+
+// Line tracing is derived from recorded parent links. A sex edit must also
+// affect children, without writing extra person revisions or assuming that
+// an adoptive or disputed parent is a biological one.
+pub fn refresh_lineage(mut tree: Tree) {
+    // Scoped copies omit family units and keep the lineage the server derived.
+    if tree.families.is_empty() { return }
+    derive_lineage(mut tree)
+}
+
+pub fn birth_link(link: Kinship) -> bool {
+    (link.pedigree.is_empty() || link.pedigree == "BIRTH") && (link.status.is_empty() || link.status == "PROVEN")
+}
+
+// Only for complete trees, including new ones without imported families.
+pub fn derive_lineage(mut tree: Tree) {
+    for p in mut tree.people { p.role_only = false }
+    for i in 0..tree.people.len() {
+        if tree.people[i].parent_links.is_empty() { continue }
+        let maternal: Vec<u64> = []
+        let paternal: Vec<u64> = []
+        for link in tree.people[i].parent_links {
+            if !birth_link(link) { continue }
+            let sex = tree.people[link.person].sex.clone()
+            let infer = sex == "U" || sex.is_empty()
+            if sex == "F" || (infer && link.role == "WIFE") {
+                if !maternal.contains(link.person) { maternal.push(link.person) }
+            }
+            if sex == "M" || (infer && link.role == "HUSB") {
+                if !paternal.contains(link.person) { paternal.push(link.person) }
+            }
+        }
+        if maternal.len() != 1 { maternal = [] }
+        if paternal.len() != 1 { paternal = [] }
+        for n in maternal { if tree.people[n].sex != "F" { tree.people[n].role_only = true } }
+        for n in paternal { if tree.people[n].sex != "M" { tree.people[n].role_only = true } }
+        tree.people[i].maternal = move maternal
+        tree.people[i].paternal = move paternal
+    }
+}

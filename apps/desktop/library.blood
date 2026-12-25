@@ -1,0 +1,122 @@
+namespace desktop
+
+priv enum LibraryAction {
+    New
+    Title { value: str }
+    Person { value: str }
+    Create
+    Import
+    Example
+    Close
+    Delete { id: str }
+    ConfirmDelete { id: str }
+    Cancel
+}
+
+priv fn empty_library(root: str, owner: str) -> State {
+    State {
+        tree: shared.Tree { people: [] }, graph: Graph {},
+        local: Local { root: root.clone(), owner: owner.clone() },
+        picker: Picker { open: true }
+    }
+}
+
+priv fn startup(root: str, owner: str, file: str, existing: str, library: bool) -> State needs { database.Native, std.sys.Random, std.sys.Clock, std.sys.Fs, std.sys.Env } fails { std.sys.IoError } {
+    let s = if library { empty_library(root,owner) } else { open_local(root,owner,file,existing)? }
+    s.connection = configured_connection(std.sys.Env.var("FAMILY_SERVER"))
+    if library { cached_trees(mut s)? }
+    s
+}
+
+priv fn library_input(mut s: State, move action: LibraryAction) {
+    if !s.picker.open || s.picker.busy { return }
+    s.picker.message = ""
+    s.picker.confirm = ""
+    match move action {
+        .New => s.picker.creating = true
+        .Title(value) => s.picker.title = move value
+        .Person(value) => s.picker.person = move value
+        .Delete(id) => s.picker.deleting = move id
+        .Cancel => {
+            s.picker.creating = false
+            s.picker.title = ""
+            s.picker.person = ""
+            s.picker.deleting = ""
+        }
+        _ => ()
+    }
+}
+
+// A distinct source UUID prevents identical names from reopening an earlier tree.
+priv fn new_local(root: str, title: str, person: str) -> State needs { database.Native, std.sys.Random, std.sys.Clock, std.sys.Fs, std.sys.Env } fails { std.sys.IoError } {
+    let uid = database.uuid()?
+    let source = "0 HEAD\n1 GEDC\n2 VERS 7.0\n0 @I1@ INDI\n1 NAME $person\n1 UID $uid\n0 TRLR\n"
+    load_local(root,"","$title.ged","",source,true)?
+}
+
+// Check ownership and links inside the same transaction as the removal.
+priv fn delete_local(root: str, id: str) -> bool needs { database.Native, std.sys.Fs } fails { std.sys.IoError } {
+    local_schema(root)?
+    defer database.Native.close()
+    let allowed = database.one("SELECT id FROM trees WHERE id=? AND owner='' AND NOT EXISTS(SELECT 1 FROM copies WHERE linked=trees.id)",[id.clone()])?
+    if allowed.is_empty() { return false }
+    database.exec("DELETE FROM pending WHERE operation IN (SELECT operation FROM changes WHERE tree=?)",[id.clone()])?
+    database.exec("DELETE FROM uploads WHERE scope=?",[id.clone()])?
+    for table in ["changes","people","media","originals","folders"] {
+        database.exec("DELETE FROM $table WHERE tree=?",[id.clone()])?
+    }
+    database.exec("DELETE FROM trees WHERE id=?",[id.clone()])?
+    database.commit()?
+    true
+}
+
+priv fn show_import(mut s: State, move fresh: State) {
+    if !fresh.tree.error.is_empty() { s.picker.message = fresh.tree.error.clone(); return }
+    replace_tree(mut s,move fresh)
+}
+
+priv fn library_action(mut s: State, move action: LibraryAction, mut cmds: ui.Cmds<Msg>) needs { Photos, Device, database.Native, std.sys.Random, std.sys.Clock, std.sys.Fs, std.sys.Env } fails { std.sys.IoError } {
+    if !s.picker.open || s.picker.busy { return }
+    let root = s.local.root.clone()
+    let owner = s.local.owner.clone()
+    let unrestricted = owner.is_empty() && (std.sys.Env.var("FAMILY_PERMISSIONS") ?? "").is_empty()
+    match move action {
+        .Create => {
+            if !unrestricted || !s.picker.creating { return }
+            let title = s.picker.title.trim()
+            let name = s.picker.person.trim()
+            if title.is_empty() || name.is_empty() || title.contains("/") || name.contains("/") || name.starts_with("@") || title.lines().len() != 1 || name.contains("\r") || name.contains("\n") {
+                s.picker.message = "Enter a tree name and first person’s name on single lines, without slashes or a leading @."
+                return
+            }
+            let fresh = new_local(root,title,name)?
+            show_import(mut s,move fresh)
+        }
+        .Import => {
+            let buf = Vec.zeroed_u8(4096)
+            let n = Photos.choose_tree(mut buf)
+            if n == 0 { return }
+            let path = std.text.from_utf8(buf.slice(0,n)) ?? ""
+            let fresh = open_local(root,owner,path,"")?
+            show_import(mut s,move fresh)
+        }
+        .Example => {
+            let fresh = open_local(root,owner,"apps/web/example.ged","")?
+            show_import(mut s,move fresh)
+        }
+        .Close => {
+            replace_tree(mut s,empty_library(root,owner))
+            manage(mut s,false,mut cmds)?
+        }
+        .ConfirmDelete(id) => {
+            if !unrestricted || id.is_empty() || id != s.picker.deleting { return }
+            if !delete_local(root,id)? {
+                s.picker.message = "Tree unavailable or linked. Refresh and remove its offline copy first."
+                return
+            }
+            if id == s.local.id { replace_tree(mut s,empty_library(root,owner)) }
+            manage(mut s,false,mut cmds)?
+        }
+        other => library_input(mut s,move other)
+    }
+}

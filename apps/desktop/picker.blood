@@ -32,7 +32,10 @@ priv fn local_card(s: State, i: u64, mut v: ui.View<Msg>, card: ui.StyleId, prim
             v.text("file",filename(item.title),v.style(ui.Style { font: ui.Font { face: ui.FACE_SEMIBOLD,size_pt: 17.0 } }))
             if item.id == s.local.id { v.text("current","Current tree",muted) }
             v.space()
-            if item.id != s.local.id { v.button("open","Open",.Pick { action: 8, index: i }) }
+            if item.id != s.local.id && !s.picker.busy { v.button("open","Open",.Pick { action: 8, index: i }) }
+            if s.picker.can_publish && !item.linked && !s.picker.busy && !confirming {
+                v.button("delete","Delete Tree",.Library(.Delete(item.id.clone())))
+            }
             if online && can_create(item) && !s.picker.busy {
                 if confirming { v.button("cancel","Cancel",.Pick { action: 10, index: i }) }
                 v.button_box("publish",if confirming { "Confirm & sync" } else { "Create & sync" },.Fixed(156.0),.Fixed(36.0),primary,.Pick { action: 9, index: i })
@@ -66,11 +69,61 @@ priv fn picker_view(s: State, mut v: ui.View<Msg>) {
             v.row("brand",ui.Box { align: .Center, gap: 8.0 }) { mut v =>
                 v.text("logo","FAMILY BLOOD    /    TREES",accent)
                 v.space()
-                connection_icon(s.connection,pick.busy,mut v)
-                v.text("who","Linked: ${s.connection.account}",muted)
+                if s.tree.people.is_empty() && !pick.creating && pick.deleting.is_empty() && !pick.busy {
+                    connection_bar(s.connection,false,mut v,muted)
+                } else if !s.connection.account.is_empty() {
+                    connection_icon(s.connection,pick.busy,mut v)
+                    v.text("who","Linked: ${s.connection.account}",muted)
+                }
+            }
+            if pick.creating {
+                v.text("title","New Tree",heading)
+                v.col("form",ui.Box { pad: ui.Insets.all(20.0), gap: 12.0, style: card }) { mut v =>
+                    v.text("nameLabel","Tree name",accent)
+                    v.field("name","Family tree name",pick.title,ui.FieldSpec {}) { move value => .Library(.Title(move value)) }
+                    v.text("personLabel","First person",accent)
+                    v.field("person","Full name",pick.person,ui.FieldSpec {}) { move value => .Library(.Person(move value)) }
+                    v.text("help","Saved on this Mac. You can add details and relatives after creating the tree.",muted)
+                    if !pick.message.is_empty() { v.text("message",pick.message,accent) }
+                    v.row("actions",ui.Box { align: .Center, gap: 12.0 }) { mut v =>
+                        v.button("cancel","Cancel",.Library(.Cancel))
+                        v.button_box("create","Create Tree",.Fixed(144.0),.Fixed(38.0),primary,.Library(.Create))
+                    }
+                }
+                v.key(.Escape,ui.Mods {},.Library(.Cancel))
+                return
+            }
+            if !pick.deleting.is_empty() {
+                v.text("title","Delete local tree?",heading)
+                for item in pick.locals {
+                    if item.id == pick.deleting {
+                        v.text("file",item.title,accent)
+                        v.text("id","Tree ID: ${item.id}",muted)
+                        v.text("warning","This permanently deletes this tree’s local records, edits and attachments.",muted)
+                        v.text("scope","Source files and server trees are unchanged. This cannot be undone.",muted)
+                        if !pick.message.is_empty() { v.text("message",pick.message,accent) }
+                        v.row("actions",ui.Box { align: .Center, gap: 12.0 }) { mut v =>
+                            v.button("cancel","Cancel",.Library(.Cancel))
+                            let danger = v.style(ui.Style { bg: .Some(ui.Color.from_rgb(0xa03b37,1.0)), radius: 8.0 })
+                            v.button_box("confirm","Delete permanently",.Fixed(186.0),.Fixed(38.0),danger,.Library(.ConfirmDelete(item.id.clone())))
+                        }
+                    }
+                }
+                v.key(.Escape,ui.Mods {},.Library(.Cancel))
+                return
             }
             v.text("title",if pick.first { "Which trees would you like to sync?" } else { "Manage your trees" },heading)
-            v.text("help","Create a server tree from a local import, or select server trees to download and sync.",muted)
+            if !pick.busy {
+                v.row("library",ui.Box { gap: 12.0, align: .Center }) { mut v =>
+                    if pick.can_publish { v.button_box("new","New Tree",.Fixed(126.0),.Fixed(38.0),primary,.Library(.New)) }
+                    v.button("import","Import Tree",.Library(.Import))
+                    if s.tree.people.is_empty() { v.button("example","Open example",.Library(.Example)) }
+                    else {
+                        v.space()
+                        v.button("closeTree","Close Tree",.Library(.Close))
+                    }
+                }
+            }
             if !pick.message.is_empty() { v.text("message",pick.message,accent) }
             v.scroll("trees",ui.Box { h: .Fill, gap: 12.0 }) { mut v =>
                 let pinned = pick.online && pick.can_publish && !pick.locals.is_empty() && pick.locals[0].id == s.local.id && !pick.locals[0].matching
@@ -78,36 +131,38 @@ priv fn picker_view(s: State, mut v: ui.View<Msg>) {
                     v.text("thisMac","ON THIS MAC",accent)
                     local_card(s,0,mut v,card,primary,muted)
                 }
-                v.text("remote",if pick.online { "AVAILABLE ON SERVER" } else { "OFFLINE COPIES" },accent)
-                let empty = empty_trees(pick)
-                if !empty.is_empty() { v.text("empty",empty,muted) }
-                for i in 0..pick.choices.len() {
-                    let row = pick.choices[i]
-                    v.col("choice$i",ui.Box { pad: ui.Insets.all(14.0), gap: 10.0, style: card }) { mut v =>
-                        v.row("tree",ui.Box { gap: 12.0, align: .Center }) { mut v =>
-                            if pick.online {
-                                v.button_box("select",if row.selected { "✓" } else { " " },.Fixed(30.0),.Fixed(30.0),if row.selected { primary } else { regular },.Pick { action: 3, index: i })
+                if pick.online || !pick.choices.is_empty() {
+                    v.text("remote",if pick.online { "AVAILABLE ON SERVER" } else { "OFFLINE COPIES" },accent)
+                    let empty = empty_trees(pick)
+                    if !empty.is_empty() { v.text("empty",empty,muted) }
+                    for i in 0..pick.choices.len() {
+                        let row = pick.choices[i]
+                        v.col("choice$i",ui.Box { pad: ui.Insets.all(14.0), gap: 10.0, style: card }) { mut v =>
+                            v.row("tree",ui.Box { gap: 12.0, align: .Center }) { mut v =>
+                                if pick.online {
+                                    v.button_box("select",if row.selected { "✓" } else { " " },.Fixed(30.0),.Fixed(30.0),if row.selected { primary } else { regular },.Pick { action: 3, index: i })
+                                }
+                                v.text("name",row.remote.title,v.style(ui.Style { font: ui.Font { face: ui.FACE_SEMIBOLD,size_pt: 17.0 } }))
+                                v.space()
+                                v.text("meta","${row.remote.role}   ·   ${row.remote.count} people",muted)
+                                if row.saved {
+                                    v.button("open","Open",.Pick { action: 6, index: i })
+                                    v.button("remove",if pick.confirm == row.key { "Confirm removal" } else { "Remove copy" },.Pick { action: 7, index: i })
+                                }
                             }
-                            v.text("name",row.remote.title,v.style(ui.Style { font: ui.Font { face: ui.FACE_SEMIBOLD,size_pt: 17.0 } }))
-                            v.space()
-                            v.text("meta","${row.remote.role}   ·   ${row.remote.count} people",muted)
-                            if row.saved {
-                                v.button("open","Open",.Pick { action: 6, index: i })
-                                v.button("remove",if pick.confirm == row.key { "Confirm removal" } else { "Remove copy" },.Pick { action: 7, index: i })
+                            if !row.saved && !row.local.is_empty() {
+                                v.row("matching",ui.Box { gap: 12.0, align: .Center }) { mut v =>
+                                    v.text("match","Same import on this Mac",accent)
+                                    v.button("link",if row.link { "✓ Link and send local edits" } else { "Link existing tree" },.Pick { action: 5, index: i })
+                                    if !row.link { v.text("separate","Default: separate copy",muted) }
+                                }
                             }
-                        }
-                        if !row.saved && !row.local.is_empty() {
-                            v.row("matching",ui.Box { gap: 12.0, align: .Center }) { mut v =>
-                                v.text("match","Same import on this Mac",accent)
-                                v.button("link",if row.link { "✓ Link and send local edits" } else { "Link existing tree" },.Pick { action: 5, index: i })
-                                if !row.link { v.text("separate","Default: separate copy",muted) }
-                            }
-                        }
-                        if row.selected && pick.online {
-                            v.row("media",ui.Box { gap: 10.0,align: .Center }) { mut v =>
-                                v.text("label","Media",muted)
-                                v.button_box("policy",if row.media { "All files offline" } else { "On demand" },.Fixed(152.0),.Fixed(30.0),regular,.Pick { action: 4, index: i })
-                                if row.link { v.text("linked","Linked to local import",accent) }
+                            if row.selected && pick.online {
+                                v.row("media",ui.Box { gap: 10.0,align: .Center }) { mut v =>
+                                    v.text("label","Media",muted)
+                                    v.button_box("policy",if row.media { "All files offline" } else { "On demand" },.Fixed(152.0),.Fixed(30.0),regular,.Pick { action: 4, index: i })
+                                    if row.link { v.text("linked","Linked to local import",accent) }
+                                }
                             }
                         }
                     }
@@ -120,7 +175,7 @@ priv fn picker_view(s: State, mut v: ui.View<Msg>) {
             }
             if !pick.busy {
                 v.row("actions",ui.Box { gap: 12.0, align: .Center }) { mut v =>
-                    v.button_box("skip",if pick.first { "Skip for now" } else { "Close" },.Fixed(128.0),.Fixed(38.0),regular,.Pick { action: 0, index: 0 })
+                    if !s.tree.people.is_empty() { v.button_box("skip",if pick.first { "Skip for now" } else { "Back to tree" },.Fixed(128.0),.Fixed(38.0),regular,.Pick { action: 0, index: 0 }) }
                     v.button("refresh","Refresh",.Pick { action: 1, index: 0 })
                     v.space()
                     if pick.online && !pick.choices.is_empty() { v.button_box("apply","Sync selected trees",.Fixed(186.0),.Fixed(40.0),primary,.Pick { action: 2, index: 0 }) }

@@ -82,6 +82,15 @@ priv fn store_archive(id: str, mut tree: shared.Tree, source: [u8]) needs { Buck
 // copied payload before retiring its inline source. A failed transaction
 // keeps the original rows and a retry reuses the same tree-specific keys.
 priv fn migrate_media() needs { Bucket, database.Native } fails { std.sys.IoError } {
+    // D1 rows are materialized after SQLite migration. Reindex legacy archives
+    // once, using the private archive key rather than a client-facing media URL.
+    for id in database.rows("SELECT id FROM trees WHERE coalesce(json_extract(metadata,'$.profile_schema'),0)=0 AND NOT EXISTS(SELECT 1 FROM originals WHERE tree=trees.id)",[])? {
+        let key = archive_key(id)
+        if database.one("SELECT 1 FROM attachments WHERE object=? AND tree=?",[key.clone(),id.clone()])? != "1" { continue }
+        let bytes = bucket(0,key,"")?
+        if std.enc.hex_str(std.crypto.sha256(bytes)) != database.one("SELECT digest FROM trees WHERE id=?",[id.clone()])? { fail database.error() }
+        database.index_profiles(id,bytes)?
+    }
     for key in database.rows("SELECT object FROM attachments WHERE content<>''",[])? {
         let content = database.one("SELECT content FROM attachments WHERE object=?",[key.clone()])?
         let data = std.enc.base64_decode_vec(content,.Standard) ?? []

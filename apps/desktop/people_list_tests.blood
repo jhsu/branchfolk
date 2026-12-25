@@ -1,0 +1,68 @@
+namespace desktop
+
+test "My list persists per tree, filters the hierarchy and restores the tree when empty" {
+    provide { std.sys.Host, database.Native } {
+        let temp = std.r#test.TempDir.with_prefix("family-list")?
+        defer temp.close_quiet()
+        let path = std.path.join(temp.path(),"people.ged")
+        std.sys.write_text(path,"0 HEAD\n1 GEDC\n2 VERS 7.0\n0 @a@ INDI\n1 NAME Ava\n0 @b@ INDI\n1 NAME Ben\n0 @c@ INDI\n0 @d@ INDI\n0 @f@ FAM\n1 CHIL @a@\n1 HUSB @b@\n1 WIFE @c@\n0 TRLR")?
+        let a = open_local(temp.path(),"",path,"")?
+        change_member(mut a,0)?
+        change_member(mut a,1)?
+        change_member(mut a,3)?
+        let s = open_local(temp.path(),"","",a.local.id)?
+        show_list(mut s)
+        assert s.graph.listed && s.graph.ids.len() == 3
+        assert s.graph.nodes[3].placed && !s.graph.nodes[2].placed
+        assert s.graph.links[0].parents.len() == 1
+        assert s.graph.nodes[1].y < s.graph.nodes[0].y
+        s.members_only = true
+        filter_directory(mut s,"Ben")
+        assert s.matches.len() == 1 && s.matches[0] == 1
+        filter_directory(mut s,"")
+        change_member(mut s,0)?
+        assert s.matches.len() == 2
+        assert s.focus == 1 && !s.graph.nodes[0].placed
+        switch_view(mut s,true)
+        assert s.graph.listed && s.fan.len() == 1
+        switch_view(mut s,false)
+        assert s.graph.listed
+        clear_filter(mut s)
+        assert !s.graph.listed && s.graph.nodes[0].placed
+        show_list(mut s)
+        change_member(mut s,3)?
+        change_member(mut s,1)?
+        assert !s.graph.listed && s.graph.ids.len() == 3
+        assert s.local.pending == 0
+    }
+}
+
+test "named lists retain separate memberships, names and the selected filter" {
+    provide { std.sys.Host, database.Native } {
+        let temp = std.r#test.TempDir.with_prefix("family-lists")?
+        defer temp.close_quiet()
+        let path = std.path.join(temp.path(),"people.ged")
+        std.sys.write_text(path,"0 HEAD\n1 GEDC\n2 VERS 7.0\n0 @a@ INDI\n1 NAME Ava\n0 @b@ INDI\n1 NAME Ben\n0 TRLR")?
+        let s = open_local(temp.path(),"",path,"")?
+        change_member(mut s,0)?
+        show_list(mut s)
+        s.list_input = "  Cousins  "
+        apply_list_action(mut s,.Rename)?
+        assert s.graph.listed && s.local.members.contains(0)
+        s.list_input = "cousins"
+        apply_list_action(mut s,.Create)?
+        assert !s.list_error.is_empty()
+        s.list_input = "Grandparents"
+        apply_list_action(mut s,.Create)?
+        assert !s.graph.listed && s.local.members.is_empty()
+        change_member(mut s,1)?
+        let other = open_local(temp.path(),"","",s.local.id)?
+        assert other.local.list_name == "Grandparents"
+        assert other.local.list_names.len() == 2
+        show_list(mut other)
+        assert other.graph.nodes[1].placed && !other.graph.nodes[0].placed
+        apply_list_action(mut other,.Select(0))?
+        assert other.local.list_name == "Cousins"
+        assert other.graph.nodes[0].placed && !other.graph.nodes[1].placed
+    }
+}

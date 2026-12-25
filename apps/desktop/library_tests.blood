@@ -1,0 +1,63 @@
+namespace desktop
+
+test "desktop library creates, closes, reopens and deletes only a confirmed local tree" {
+    provide { std.sys.Host, database.Native, Device, Photos } {
+        let temp = std.r#test.TempDir.with_prefix("tree-library")?
+        defer temp.close_quiet()
+        let cmds = ui.Cmds.new<Msg>()
+        let s = startup(temp.path(),"","","",true)?
+        assert s.picker.open && s.tree.people.is_empty()
+        pick(mut s,0,0,mut cmds)?
+        assert s.picker.open
+        library_action(mut s,.New,mut cmds)?
+        library_action(mut s,.Title("Family"),mut cmds)?
+        library_action(mut s,.Person("A\n0 TRLR"),mut cmds)?
+        library_action(mut s,.Create,mut cmds)?
+        assert s.picker.creating && !s.picker.message.is_empty()
+        library_action(mut s,.Person("林志遠"),mut cmds)?
+        library_action(mut s,.Create,mut cmds)?
+        assert !s.picker.open && s.tree.people.len() == 1 && s.tree.people[0].name == "林志遠"
+        let id = s.local.id.clone()
+        begin_edit(mut s)
+        s.draft.name = "Edited"
+        assert save_local(mut s)?.is_empty()
+        s.editing = false
+        manage(mut s,false,mut cmds)?
+        library_action(mut s,.Close,mut cmds)?
+        assert s.picker.open && s.tree.people.is_empty() && s.picker.locals.len() == 1
+        pick(mut s,8,0,mut cmds)?
+        assert s.tree.people[0].name == "Edited"
+        let other = new_local(temp.path(),"Family","林志遠")?
+        assert other.local.id != id
+        manage(mut s,false,mut cmds)?
+        library_action(mut s,.Delete(id.clone()),mut cmds)?
+        library_action(mut s,.Cancel,mut cmds)?
+        library_action(mut s,.ConfirmDelete(id.clone()),mut cmds)?
+        assert s.local.id == id
+        library_action(mut s,.Delete(id.clone()),mut cmds)?
+        library_action(mut s,.ConfirmDelete(id.clone()),mut cmds)?
+        assert s.picker.open && s.tree.people.is_empty() && s.picker.locals.len() == 1
+        assert s.picker.locals[0].id == other.local.id
+        assert !delete_local(temp.path(),id)?
+    }
+}
+
+test "desktop library protects linked originals and rejects broken imports without switching" {
+    provide { std.sys.Host, database.Native } {
+        let temp = std.r#test.TempDir.with_prefix("library-links")?
+        defer temp.close_quiet()
+        let s = new_local(temp.path(),"Test","First")?
+        let file = std.path.join(temp.path(),"invalid.ged")
+        std.sys.write_text(file,"invalid")?
+        let broken = open_local(temp.path(),"",file,"")?
+        show_import(mut s,move broken)
+        assert !s.picker.message.is_empty() && s.tree.people[0].name == "First"
+        local_schema(temp.path())?
+        {
+            defer database.Native.close()
+            database.exec("INSERT INTO copies(key,profile,remote,title,linked,media,snapshot) VALUES('k','p','r','t',?,0,'{}')",[s.local.id.clone()])?
+            database.commit()?
+        }
+        assert !delete_local(temp.path(),s.local.id)?
+    }
+}

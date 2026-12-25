@@ -2,12 +2,22 @@ namespace shared
 
 @derive(std.Json)
 pub struct Person {
+    pub addition: Option<Addition> = .None
+    pub partners: Vec<u64> = []
+    pub siblings: Vec<u64> = []
     pub uid: str = ""
     pub version: u64 = 0
     pub editable: bool = false
     pub suggestible: bool = false
     pub id: str
     pub name: str = ""
+    pub names: Vec<PersonalName> = []
+    pub fields: Vec<Attribute> = []
+    pub birth_witnesses: Vec<Association> = []
+    pub death_witnesses: Vec<Association> = []
+    pub birth_fields: Vec<Attribute> = []
+    pub death_fields: Vec<Attribute> = []
+    pub associations: Vec<Association> = []
     pub aliases: Vec<str> = []
     pub events: Vec<LifeEvent> = []
     pub adoptive: Vec<u64> = []
@@ -21,6 +31,7 @@ pub struct Person {
     pub maternal: Vec<u64> = []
     pub paternal: Vec<u64> = []
     pub role_only: bool = false
+    pub parent_links: Vec<Kinship> = []
     pub parents: Vec<u64> = []
     pub children: Vec<u64> = []
     pub media: Vec<Attachment> = []
@@ -28,6 +39,7 @@ pub struct Person {
 
 @derive(std.Json)
 pub struct Tree {
+    pub profile_schema: u64 = 0
     pub actor: str = "Viewer"
     pub attach: bool = false
     pub admin: bool = false
@@ -48,10 +60,15 @@ pub struct Unit {
     pub uid: str = ""
     pub id: str
     pub members: Vec<u64>
+    pub links: Vec<Kinship> = []
+    pub events: Vec<LifeEvent> = []
 }
 
 priv struct Family {
+    roles: Vec<Kinship> = []
     events: Vec<LifeEvent> = []
+    status: Map<u64,str> = Map.new()
+    adopter: Map<u64,str> = Map.new()
     pedigree: Map<u64,str> = Map.new()
     wives: Vec<u64> = []
     husbands: Vec<u64> = []
@@ -75,6 +92,8 @@ priv struct Link {
     person: str
     family: str
     pedigree: str = ""
+    status: str = ""
+    adopter: str = ""
     wife: bool = false
     husband: bool = false
     excluded: bool = false
@@ -120,11 +139,39 @@ priv fn valid_version(version: str) -> bool {
     true
 }
 
+priv struct PendingAssociate {
+    family: bool
+    event: u64
+    owner: u64
+    target: str
+    role: str
+    context: str
+}
+
+priv fn alias(mut names: Vec<str>, text: str, primary: str) {
+    if !text.is_empty() && text != primary && !names.contains(text) { names.push(text.clone()) }
+}
+
+priv fn resolve_fields(mut fields: Vec<Attribute>, references: Map<str,str>, mut remaining: u64) {
+    for item in mut fields {
+        if item.path == "SOUR" || item.path == "SNOTE" {
+            if references.get_view(item.value) is .Some(text) && text.len() <= remaining {
+                remaining -= text.len()
+                item.reference = item.value.clone()
+                item.value = text.to_owned()
+            }
+        }
+    }
+}
+
 pub fn parse(source: str) -> Tree {
     let tree = Tree { people: [] }
     let families: Vec<Family> = []
     let entries: Vec<Entry> = []
     let links: Vec<Link> = []
+    let paths = Vec.filled(7,"")
+    let references: Map<str,str> = Map.new()
+    let associates: Vec<PendingAssociate> = []
     let attachments: Vec<PendingMedia> = []
     let media_level: u64 = 0
     let form = false
@@ -155,6 +202,7 @@ pub fn parse(source: str) -> Tree {
             }
             if (record == "") != (tag == "HEAD") { return invalid("Expected a single GEDCOM header.") }
             record = tag.clone()
+            if tag == "SNOTE" { references.insert(id.clone(),line[pos..line.len()].clone()) }
             if tag == "INDI" || tag == "FAM" || tag == "OBJE" {
                 if id.is_empty() {
                     // A missing XREF cannot be the target of a GEDCOM pointer.
@@ -179,7 +227,51 @@ pub fn parse(source: str) -> Tree {
         }
         if record.is_empty() { return invalid("Missing GEDCOM header.") }
         if level == 1 { section = tag.clone(); child_link = .None }
+        if level == 2 && section == "ADOP" { child_link = .None }
         let value = line[pos..line.len()].clone()
+        let path = tag.clone()
+        if level <= 6 {
+            if level > 2 { path = "${paths[level-1]}.$tag" }
+            paths[level] = path.clone()
+        } else { path = "" }
+        if record == "SOUR" && level == 1 && tag == "TITL" { references.insert(id.clone(),value.clone()) }
+        if record == "SNOTE" && level == 1 && tag == "CONT" {
+            let text = references.remove(id) ?? ""
+            text.push("\n$value")
+            references.insert(id.clone(),move text)
+        }
+        if record == "INDI" {
+            let i = tree.people.len()-1
+            if level == 1 && tag == "NAME" {
+                tree.people[i].names.push(PersonalName { text: value.replace("/","").trim() })
+            }
+            if section == "NAME" && level >= 2 {
+                let j = tree.people[i].names.len()-1
+                field(mut tree.people[i].names[j].parts,path,if path == "TRAN" { value.replace("/","").trim() } else { value.clone() })
+            }
+            if level == 1 && (tag == "NOTE" || tag == "SNOTE" || tag == "SOUR" || tag == "NICK" || tag == "UID" || tag == "EXID" || tag == "REFN") {
+                field(mut tree.people[i].fields,tag,value)
+            }
+            if level > 1 && (section == "NOTE" || section == "SOUR" || section == "CHAN" || section == "CREA" || section == "EXID" || section == "REFN") {
+                field(mut tree.people[i].fields,"$section.$path",value)
+            }
+            if section == "ADOP" && path == "FAMC.ADOP" && child_link is .Some(last) { links[last].adopter = value.clone() }
+        }
+        if record == "INDI" || record == "FAM" {
+            let family = record == "FAM"
+            let event = level == 2 && tag == "ASSO" && !event_label(section).is_empty()
+            if (!family && level == 1 && (tag == "ASSO" || tag == "ALIA")) || event {
+                let owner = if family { families.len()-1 } else { tree.people.len()-1 }
+                let index = if !event { std.u64.MAX } else if family { families[owner].events.len()-1 } else { tree.people[owner].events.len()-1 }
+                associates.push(PendingAssociate { owner: owner, family: family, event: index, target: value.clone(), role: if tag == "ALIA" { "Alternative record" } else { "Associate" }, context: event_label(section) })
+            }
+            if (!family && section == "ASSO" && level == 2 && tag == "ROLE") || (path == "ASSO.ROLE" && !event_label(section).is_empty()) {
+                if !associates.is_empty() {
+                    let j = associates.len()-1
+                    associates[j].role = value.clone()
+                }
+            }
+        }
         if record == "HEAD" && level == 2 && section == "GEDC" && tag == "VERS" {
             version = value.clone()
         }
@@ -198,7 +290,7 @@ pub fn parse(source: str) -> Tree {
                 if form && level == 3 && tag == "MEDI" { tree.objects[o].files[j].medium = value.clone() }
             }
         }
-        if record == "FAM" { read_event(mut families[families.len()-1].events,level,section,tag,value) }
+        if record == "FAM" { read_event(mut families[families.len()-1].events,level,section,path,value) }
         if record == "INDI" || record == "FAM" {
             if tag == "OBJE" && value != "@VOID@" {
                 let family = record == "FAM"
@@ -213,18 +305,20 @@ pub fn parse(source: str) -> Tree {
         }
         if record == "INDI" {
             let i = tree.people.len() - 1
-            read_event(mut tree.people[i].events,level,section,tag,value)
+            read_event(mut tree.people[i].events,level,section,path,value)
             if level == 1 && tag == "SEX" {
                 let old = tree.people[i].sex.clone()
                 tree.people[i].sex = if !old.is_empty() && old != value { "CONFLICT" } else { value.clone() }
             }
             if level == 2 && section == "FAMC" && child_link is .Some(last) {
+                if tag == "STAT" { links[last].status = value.clone() }
                 if tag == "PEDI" { links[last].pedigree = value.clone() }
                 if (tag == "PEDI" && value != "BIRTH") || (tag == "STAT" && value != "PROVEN") {
                     links[last].excluded = true
                 }
             }
             if level == 2 && section == "ADOP" && tag == "FAMC" && value != "@VOID@" {
+                child_link = .Some(links.len())
                 links.push(Link { person: id.clone(), family: value.clone(), parent: false, excluded: true, pedigree: "ADOPTED" })
             }
             if (level == 1 && tag == "NAME") || (level == 2 && section == "NAME" && tag == "TRAN") {
@@ -270,9 +364,13 @@ pub fn parse(source: str) -> Tree {
             tree.unresolved += 1
             continue
         }
+        let role = if link.wife { "WIFE" } else if link.husband { "HUSB" } else if link.parent { "FAMS" } else { "CHIL" }
+        families[f].roles.push(Kinship { person: p, role: move role, pedigree: link.pedigree.clone(), status: link.status.clone(), adopter: link.adopter.clone() })
         if link.wife { unique(mut families[f].wives,p) }
         if link.husband { unique(mut families[f].husbands,p) }
         if !link.pedigree.is_empty() { families[f].pedigree.insert(p,link.pedigree.clone()) }
+        if !link.status.is_empty() { families[f].status.insert(p,link.status.clone()) }
+        if !link.adopter.is_empty() { families[f].adopter.insert(p,link.adopter.clone()) }
         if link.excluded { let _ = families[f].excluded.insert(p) }
         if link.parent {
             unique(mut families[f].parents, p)
@@ -289,19 +387,31 @@ pub fn parse(source: str) -> Tree {
         if link.family { attach(mut families[link.index].media, a) }
         else { attach(mut tree.people[link.index].media, a) }
     }
+    for a in associates {
+        let .Some(other) = lookup(entries,a.target,.Person) else { tree.unresolved += 1; continue }
+        let assoc = Association { person: other, role: a.role.clone(), context: a.context.clone() }
+        if a.family {
+            families[a.owner].events[a.event].witnesses.push(move assoc)
+        } else {
+            if a.event != std.u64.MAX { tree.people[a.owner].events[a.event].witnesses.push(assoc.clone()) }
+            tree.people[a.owner].associations.push(move assoc)
+        }
+    }
     let ambiguous_mother = Vec.filled(tree.people.len(),false)
     let ambiguous = Vec.filled(tree.people.len(),false)
     for family in families {
         let members = family.parents.clone()
         for child in family.children { unique(mut members,child) }
-        if !members.is_empty() { tree.families.push(Unit { id: family.id.clone(), members: move members }) }
+        if !members.is_empty() { tree.families.push(Unit { id: family.id.clone(), members: move members, links: family.roles.clone(), events: family.events.clone() }) }
         for a in family.media {
             for id in family.parents { attach(mut tree.people[id].media, a) }
             for id in family.children { attach(mut tree.people[id].media, a) }
         }
         for parent in family.parents {
+            for other in family.parents { if other != parent { unique(mut tree.people[parent].partners,other) } }
             for event in family.events {
                 let entry = event.clone()
+                entry.linked = true
                 for other in family.parents { if other != parent { entry.partners.push(other) } }
                 tree.people[parent].events.push(move entry)
             }
@@ -335,7 +445,12 @@ pub fn parse(source: str) -> Tree {
             for parent in family.parents {
                 if child == parent { continue }
                 let kind = family.pedigree.lookup(child) ?? ""
-                if kind == "ADOPTED" { unique(mut tree.people[child].adoptive,parent) }
+                let side = family.adopter.lookup(child) ?? ""
+                let role = if family.husbands.contains(parent) { "HUSB" } else if family.wives.contains(parent) { "WIFE" } else { "FAMS" }
+                tree.people[child].parent_links.push(Kinship { person: parent, role: role.clone(), pedigree: kind.clone(), status: family.status.lookup(child) ?? "", adopter: side.clone() })
+                if kind == "ADOPTED" && (side.is_empty() || side == "BOTH" || side == role) {
+                    unique(mut tree.people[child].adoptive,parent)
+                }
                 if kind == "FOSTER" { unique(mut tree.people[child].foster,parent) }
                 unique(mut tree.people[child].parents, parent)
                 unique(mut tree.people[parent].children, child)
@@ -347,13 +462,45 @@ pub fn parse(source: str) -> Tree {
         if ambiguous_mother[i] || tree.people[i].maternal.len() > 1 { tree.people[i].maternal = [] }
         if ambiguous[i] || tree.people[i].paternal.len() > 1 { tree.people[i].paternal = [] }
     }
+    // Bound expansion of repeated shared notes and source titles. Beyond
+    // this budget the reference survives as its original GEDCOM pointer.
+    let remaining: u64 = 16777216
+    for p in mut tree.people {
+        let names = p.names.clone()
+        let fields = p.fields.clone()
+        let old = p.events.clone()
+        for name in mut names {
+            resolve_fields(mut name.parts,references,mut remaining)
+            let pieces: Vec<str> = []
+            for part in name.parts.clone() {
+                if part.path == "NICK" { alias(mut p.aliases,part.value,p.name) }
+                if part.path == "GIVN" || part.path == "SURN" || part.path == "NPFX" || part.path == "NSFX" || part.path == "SPFX" { pieces.push(part.value.clone()) }
+            }
+            if name.text.is_empty() {
+                name.text = std.text.join(pieces," ")
+                if p.name.is_empty() { p.name = name.text.clone() }
+                else { alias(mut p.aliases,name.text,p.name) }
+            }
+        }
+        for item in fields {
+            if item.path == "NICK" { alias(mut p.aliases,item.value,p.name) }
+        }
+        resolve_fields(mut fields,references,mut remaining)
+        p.names = move names
+        p.fields = move fields
+        let events: Vec<LifeEvent> = []
+        for e in mut old {
+            resolve_fields(mut e.fields,references,mut remaining)
+            if e.tag == "BIRT" { p.birth_fields = e.fields.clone(); p.birth_witnesses = e.witnesses.clone() }
+            else if e.tag == "DEAT" { p.death_fields = e.fields.clone(); p.death_witnesses = e.witnesses.clone() }
+            else { events.push(e.clone()) }
+        }
+        p.events = move events
+    }
     for p in mut tree.people {
         if p.name.is_empty() { p.name = p.id.clone() }
-        p.events.sort_by { (a: LifeEvent, b: LifeEvent) -> Ordering =>
-            let x = event_year(a.date)
-            let y = event_year(b.date)
-            if x < y { .Less } else if x > y { .Greater } else { .Equal }
-        }
+        sort_events(mut p.events)
+        mark_witnessed(mut p)
     }
     tree
 }

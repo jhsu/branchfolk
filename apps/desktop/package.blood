@@ -3,9 +3,9 @@ Package {
     entry: "desktop.main"
     caps: [.Fs, .Env, .Stdio, .Process, .Clock, .Random, .Net]
     ffi: Ffi {
-        symbols: ["family_thumbnail","family_choose_media","family_dock_icon","family_device","family_device_status","family_device_step","family_transfer_*"]
+        symbols: ["family_thumbnail","family_choose_media","family_choose_tree","family_choose_date","family_bundle_resources","family_start_updates","family_dock_icon","family_device","family_device_status","family_device_step","family_transfer_*"]
         common: Link { c_sources: ["thumbnail.c","device.c"] }
-        macos: Link { c_sources: ["icon.m"], libs: ["curl"], frameworks: ["AppKit","Security","CoreFoundation", "CoreGraphics", "ImageIO"] }
+        macos: Link { c_sources: ["icon.m"], libs: ["curl"], frameworks: ["AppKit","UniformTypeIdentifiers","Security","CoreFoundation", "CoreGraphics", "ImageIO"] }
     }
     deps: [
         Dep { name: "database", caps: [.Fs, .Env, .Clock, .Random], allow_ffi: true }

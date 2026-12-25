@@ -19,6 +19,7 @@ pub struct Catalog {
 
 @derive(std.Json)
 pub struct Patch {
+    pub addition: Option<Addition> = .None
     pub id: str
     pub base: Details
     pub details: Details
@@ -26,6 +27,7 @@ pub struct Patch {
 
 @derive(std.Json)
 pub struct Pull {
+    pub additions: Vec<Addition> = []
     pub account: str
     pub id: str
     pub media: bool = false

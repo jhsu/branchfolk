@@ -4,6 +4,8 @@ priv fn replace_tree(mut s: State, move fresh: State) {
     fresh.auto_sync = std.mem.replace(mut s.auto_sync,AutoSync {})
     fresh.scratch = s.scratch.clone()
     fresh.connection = s.connection.clone()
+    fresh.gallery.logo = s.gallery.logo
+    fresh.gallery.initialized = s.gallery.initialized
     for k in s.gallery.cache.keys_view() {
         if photo_at(s.gallery,k) is .Some(photo) { fresh.release.push(photo.image) }
     }
@@ -43,6 +45,11 @@ priv fn send_transfer(mut s: State, action: u64, title: str, body: [u8], mut cmd
 priv fn manage(mut s: State, first: bool, mut cmds: ui.Cmds<Msg>) needs { Device, database.Native, std.sys.Fs, std.sys.Env } fails { std.sys.IoError } {
     if s.picker.busy { return }
     s.picker = Picker { open: true, first: first }
+    cached_trees(mut s)?
+    if !s.connection.user.is_empty() { send_transfer(mut s,0,"","",mut cmds) }
+}
+
+priv fn cached_trees(mut s: State) needs { database.Native, std.sys.Fs, std.sys.Env } fails { std.sys.IoError } {
     let profile = profile_key(s)
     let cached = shared.Catalog { account: s.connection.user.clone() }
     local_schema(s.local.root)?
@@ -54,7 +61,6 @@ priv fn manage(mut s: State, first: bool, mut cmds: ui.Cmds<Msg>) needs { Device
         database.commit()?
     }
     choices(mut s,cached,false)?
-    if !s.connection.user.is_empty() { send_transfer(mut s,0,"","",mut cmds) }
 }
 
 priv fn sync_next(mut s: State, mut cmds: ui.Cmds<Msg>) needs { Device, database.Native, std.sys.Fs, std.sys.Env } fails { std.sys.IoError } {
@@ -224,7 +230,10 @@ priv fn finish_transfer(mut s: State, mut cmds: ui.Cmds<Msg>) needs { Device, da
 
 priv fn pick(mut s: State, action: u64, index: u64, mut cmds: ui.Cmds<Msg>) needs { Device, database.Native, std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Random } fails { std.sys.IoError } {
     if !s.picker.open || s.picker.busy { return }
-    if action == 0 { s.picker = Picker {}; return }
+    if action == 0 {
+        if !s.tree.people.is_empty() { s.picker = Picker {} }
+        return
+    }
     if action == 1 { manage(mut s,false,mut cmds)?; return }
     if action == 2 {
         if !s.picker.online { return }
@@ -290,6 +299,9 @@ priv fn pick(mut s: State, action: u64, index: u64, mut cmds: ui.Cmds<Msg>) need
         let _ = s.auto_sync.paused.remove(row.key)
         if s.auto_sync.paused.is_empty() { s.auto_sync.notice = "" }
         s.picker.choices[index] = Choice { remote: row.remote.clone(), local: row.local.clone() }
+        for item in mut s.picker.locals {
+            if item.id == row.local { item.linked = false }
+        }
         s.picker.message = "Offline copy removed. Original trees are unchanged."
     }
 }

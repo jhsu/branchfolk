@@ -61,3 +61,62 @@ test "family milestones are interleaved with individual events and link to partn
     assert events[2].label == "Reunion" && events[3].label == "Naturalized"
     assert t.people[1].events[0].partners[0] == 0
 }
+
+test "structured names, vital geography, evidence and facts survive a JSON round trip" {
+    let t = fixture("0 @P@ INDI\n1 NAME Eleanor /Walsh/\n2 TYPE BIRTH\n2 GIVN Eleanor\n2 SURN Walsh\n2 NICK Nell\n2 TRAN Elinor /Walsh/\n3 LANG en\n1 BIRT\n2 DATE 14 MAR 1882\n3 TIME 15:30\n2 PLAC Cork, Ireland\n3 FORM City, Country\n3 MAP\n4 LATI N51.89\n4 LONG W8.47\n3 TRAN Corcaigh\n4 LANG ga\n2 ADDR 1 Main St\n3 CITY Cork\n2 SOUR @S@\n3 PAGE 23\n1 OCCU Teacher\n2 DATE FROM 1900 TO 1922\n2 AGNC School\n1 EVEN Original description\n2 TYPE Moved home\n1 DEAT\n2 DATE 1964\n2 CAUS Pneumonia\n1 BURI\n2 DATE 1965\n1 NOTE Biography\n2 CONT Line two\n1 SNOTE @N@\n0 @N@ SNOTE Story\n1 CONT Continued\n0 @S@ SOUR\n1 TITL Register")
+    let restored = std.json.decode<Tree>(std.json.encode(t)) ?? Tree { people: [] }
+    assert restored.people.len() == 1
+    let p = restored.people[0].clone()
+    assert p.name == "Eleanor Walsh" && p.names[0].parts[5].value == "en"
+    assert p.aliases.contains("Nell") && p.aliases.contains("Elinor Walsh")
+    assert p.fields[0].value == "Biography\nLine two" && p.fields[1].value == "Story\nContinued"
+    assert p.birth_fields[0].label == "Time" && p.birth_fields[7].value == "Cork"
+    assert p.birth_fields[8].value == "Register" && p.birth_fields[9].value == "23"
+    assert map_url(p.birth_fields).ends_with("/51.89/-8.47")
+    assert p.death_fields[0].value == "Pneumonia"
+    assert p.events[0].value == "Teacher" && p.events[0].fields[0].label == "Agency"
+    assert p.events[2].label == "Moved home" && p.events[2].value == "Original description"
+    assert timeline(p)[3].label == "Buried"
+    restored.people[0].editable = true
+    let d = details(p)
+    d.birthplace = "Dublin"
+    assert update_details(mut restored,0,d).is_empty()
+    assert map_url(restored.people[0].birth_fields).is_empty()
+    assert restored.people[0].birth_fields[1].value == "Register"
+}
+
+test "relationship roles, adoption side and scoped witnesses" {
+    let t = fixture("0 @p@ INDI\n1 NAME Peter\n0 @a@ INDI\n1 NOTE Secret\n1 FAMC @f@\n2 PEDI ADOPTED\n2 STAT CHALLENGED\n1 ADOP\n2 FAMC @f@\n3 ADOP WIFE\n1 BAPM\n2 ASSO @p@\n3 ROLE WITN\n1 ASSO @m@\n2 ROLE FRIEND\n0 @m@ INDI\n0 @f@ FAM\n1 HUSB @p@\n1 WIFE @m@\n1 CHIL @a@\n1 MARL\n2 DATE 1900")
+    assert t.families[0].links[0].status == "CHALLENGED"
+    assert t.families[0].events[0].label == "Marriage license"
+    assert t.people[1].adoptive.len() == 1 && t.people[1].adoptive[0] == 2
+    assert t.people[0].partners[0] == 2
+    assert t.people[1].associations[0].context == "Baptized"
+    t.people[1].uid = "a"
+    t.people[2].uid = "m"
+    let filtered = project(move t,Policy { role: "viewer", read: Scope { people: ["a","m"] } },"viewer")
+    assert filtered.people[0].associations.len() == 1 && filtered.people[0].associations[0].person == 1
+    assert filtered.people[1].partners.is_empty() && filtered.people[1].events.is_empty()
+    assert !std.json.encode(filtered).contains("Secret")
+}
+
+test "invalid coordinates remain display text without generating a link" {
+    let t = fixture("0 @a@ INDI\n1 RESI\n2 PLAC Home\n3 MAP\n4 LATI S92\n4 LONG E151.5\n1 FACT Violin\n2 TYPE Instrument")
+    assert map_url(t.people[0].events[0].fields).is_empty()
+    assert t.people[0].events[1].label == "Instrument"
+}
+
+test "family witnesses are remapped and dates sort within a year" {
+    let tree = fixture("0 @w@ INDI\n0 @h@ INDI\n1 OCCU Farmer\n2 DATE 10 NOV 1900\n0 @s@ INDI\n0 @f@ FAM\n1 HUSB @h@\n1 WIFE @s@\n1 MARR\n2 DATE 5 JUN 1900\n2 ASSO @w@\n3 ROLE WITN")
+    assert tree.people[1].events[0].tag == "MARR"
+    assert tree.people[1].events[0].witnesses[0].person == 0
+    assert tree.families[0].events[0].witnesses[0].role == "WITN"
+    tree.people[1].uid = "h"
+    tree.people[2].uid = "s"
+    let filtered = project(move tree,Policy { role: "viewer", read: Scope { people: ["h","s"] } },"viewer")
+    assert filtered.people[0].events[0].witnesses.is_empty()
+    assert filtered.people[0].events[0].partners[0] == 1
+    assert age_label("14 APR 1900","13 APR 1980") == "Age 79"
+    assert age_label("14 APR 1900","14 APR 1980") == "Age 80"
+    assert age_label("ABT 1900","14 APR 1980").is_empty()
+}

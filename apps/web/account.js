@@ -1,3 +1,4 @@
+import {shared} from "./person-form.js"
 const $ = id => document.getElementById(id)
 const dialog = $("accountDialog")
 let account, tree, people, families, ready
@@ -480,6 +481,30 @@ function reviews(pending) {
     item.append(el("legend",person.name+" · "+change.author))
     for (const key in fields) {
       if (person[key]!==change.details[key]) item.append(el("p",fields[key]+": "+(person[key]??"")+" → "+(change.details[key]??"")))
+    }
+    if(change.details.extended) {
+      const describe=details=>{
+        const list=[]
+        const fields=items=>{ for(const field of items||[]) list.push(`${field.label}: ${field.value}`) }
+        if(details.sex) list.push("Sex: "+details.sex)
+        for(const name of details.names||[]) { list.push("Recorded name: "+name.text); fields(name.parts) }
+        fields(details.fields)
+        for(const key of ["birth","death"]) {
+          if(details[key+"_fields"]?.length) { list.push(key==="birth"?"Birth":"Death"); fields(details[key+"_fields"]) }
+        }
+        for(const e of details.events||[]) {
+          if(shared(e)) continue
+          list.push([e.label,e.value,e.date,e.place].filter(Boolean).join(" · "))
+          fields(e.fields)
+        }
+        return list.join("\n")
+      }
+      const before=describe(person), after=describe(change.details)
+      if(before!==after) {
+        for(const [label,text] of [["Current details",before],["Suggested details",after]]) {
+          item.append(el("strong",label),el("p",text||"None","field-text"))
+        }
+      }
     }
     const decide=async approve=>{
       await api(endpoint("proposals"),{id:change.id,approve})

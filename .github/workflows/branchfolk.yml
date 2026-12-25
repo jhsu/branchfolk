@@ -1,0 +1,92 @@
+name: Branchfolk
+on:
+  pull_request:
+  push:
+    branches: [main]
+    tags: ['v*']
+  workflow_dispatch:
+    inputs:
+      production:
+        description: Deploy this main commit to staging, then request production approval
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - uses: oven-sh/setup-bun@v2
+      - name: Install pinned Blood compiler
+        run: |
+          mkdir -p "$RUNNER_TEMP/blood"
+          cd "$RUNNER_TEMP/blood"
+          curl -fsSL --retry 3 https://github.com/anomalyco/blood/releases/download/v0.0.22/blood-0.0.22-macos-arm64.tar.gz -o blood.tar.gz
+          echo "c25990eff1787df0a1be04a66173f5f46c32d0c9c90766ec3b28a70d6f17d5c4  blood.tar.gz" | shasum -a 256 -c -
+          tar -xzf blood.tar.gz
+          echo "$PWD" >> "$GITHUB_PATH"
+      - run: bun run setup
+      - run: bun run verify
+      - run: bun run package:desktop
+
+  staging:
+    needs: verify
+    if: github.ref == 'refs/heads/main' && vars.ENABLE_WEB_DEPLOY == 'true'
+    runs-on: ubuntu-latest
+    environment: staging
+    concurrency: branchfolk-staging
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - uses: oven-sh/setup-bun@v2
+      - run: cd infrastructure/cloudflare && bun install --frozen-lockfile
+      - run: bun run publish:staging
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+
+  production:
+    needs: staging
+    if: github.event_name == 'workflow_dispatch' && inputs.production
+    runs-on: ubuntu-latest
+    environment: production
+    concurrency: branchfolk-production
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - uses: oven-sh/setup-bun@v2
+      - run: cd infrastructure/cloudflare && bun install --frozen-lockfile
+      - run: bun run publish:production --confirm-production
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+
+  desktop:
+    needs: verify
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') && vars.ENABLE_DESKTOP_PUBLISH == 'true'
+    runs-on: [self-hosted, macOS, ARM64, branchfolk-signing]
+    environment: desktop-release
+    concurrency: branchfolk-desktop
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Require a matching version tag
+        run: test "$GITHUB_REF_NAME" = "v$(node -p 'require("./package.json").version')"
+      - run: bun run setup
+      - run: bun run publish:desktop --confirm-publish
+        env:
+          BRANCHFOLK_RELEASE_REPO: ${{ vars.BRANCHFOLK_RELEASE_REPO }}
+          APPLE_SIGN_IDENTITY: ${{ vars.APPLE_SIGN_IDENTITY }}
+          APPLE_NOTARY_PROFILE: ${{ vars.APPLE_NOTARY_PROFILE }}
+          GH_TOKEN: ${{ secrets.DOWNLOADS_TOKEN }}

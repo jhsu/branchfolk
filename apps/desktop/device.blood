@@ -9,7 +9,7 @@ priv extern service Device {
 }
 
 priv struct Connection {
-    server: str = "http://127.0.0.1:3070"
+    server: str = "https://branchfolk.com"
     verifier: str = ""
     attempt: u64 = 0
     deadline: u64 = 0
@@ -18,6 +18,15 @@ priv struct Connection {
     user: str = ""
     offline: bool = false
     temporary: bool = false
+}
+
+// Use one loopback origin for browser approval, saved credentials and offline copies.
+priv fn configured_connection(server: Option<str>) -> Connection {
+    let .Some(origin) = server else { return Connection {} }
+    if origin.starts_with("http://localhost:") {
+        return Connection { server: origin.replace("http://localhost:","http://127.0.0.1:") }
+    }
+    Connection { server: origin.clone() }
 }
 
 @derive(std.Json)

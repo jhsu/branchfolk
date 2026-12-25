@@ -97,9 +97,15 @@ priv fn auto_apply(mut s: State, mut row: Choice, replica: shared.Replica) needs
         defer database.Native.close()
         let original = database.load(s.local.id,true)?
         local_access(mut original,s.local.owner,s.local.digest)
+        let grew = original.people.len() != s.tree.people.len()
         s.tree = move original
         s.local.pending = std.num.parse_u64(database.one("SELECT count(*) FROM pending JOIN changes USING(operation) WHERE tree=?",[s.local.id.clone()])?) ?? 0
         overlay(mut s.tree,mut s.local)?
+        if grew {
+            let fresh = initial(std.mem.replace(mut s.tree,shared.Tree { people: [] }))
+            fresh.local = s.local.clone()
+            replace_tree(mut s,move fresh)
+        }
     } else if current {
         let fresh = read_copy(s,row.key)?
         // Permission changes can change the dense indices of a shared tree.

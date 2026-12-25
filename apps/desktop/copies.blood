@@ -23,6 +23,10 @@ priv struct Choice {
 }
 
 priv struct Picker {
+    creating: bool = false
+    title: str = ""
+    person: str = ""
+    deleting: str = ""
     staged: Option<shared.Replica> = .None
     open: bool = false
     busy: bool = false
@@ -151,14 +155,14 @@ priv fn read_copy(s: State, key: str) -> CopyData needs { database.Native, std.s
         let imported = database.load(local.id,true)?
         if imported.bundled { local_archive_files(mut replica.tree,imported) }
         local_access(mut imported,local.owner,local.digest)
-        if imported.people.len() != replica.tree.people.len() { fail database.error() }
+        let refs: Map<str,u64> = Map.new()
+        for j in 0..replica.tree.people.len() { refs.insert(replica.tree.people[j].id.clone(),j) }
         for i in 0..imported.people.len() {
-            let p = imported.people[i]
-            if p.id != replica.tree.people[i].id { fail database.error() }
-            let refs = replica.tree.people[i].media.clone()
-            replica.tree.people[i] = p.clone()
-            replica.tree.people[i].media = move refs
+            if refs.lookup(imported.people[i].id) is .Some(j) {
+                imported.people[i].media = replica.tree.people[j].media.clone()
+            } else if imported.people[i].addition.is_none() { fail database.error() }
         }
+        replica.tree.people = move imported.people
         local.pending = std.num.parse_u64(database.one("SELECT count(*) FROM pending JOIN changes USING(operation) WHERE tree=?",[local.id.clone()])?) ?? 0
     } else {
         for row in database.rows("SELECT patch FROM drafts WHERE key=?",[key.clone()])? {
@@ -173,6 +177,7 @@ priv fn read_copy(s: State, key: str) -> CopyData needs { database.Native, std.s
         }
     }
     overlay(mut replica.tree,mut local)?
+    read_members(mut local,replica.tree)?
     database.commit()?
     CopyData { tree: move replica.tree, local: move local }
 }
@@ -193,7 +198,9 @@ priv fn save_draft(mut s: State) -> str needs { database.Native, std.sys.Random,
     let error = shared.update_details(mut replica.tree,i,s.draft)
     if !error.is_empty() { return error }
     patch.details = shared.details(replica.tree.people[i])
-    database.exec("INSERT OR REPLACE INTO drafts VALUES(?,?,?,?)",[key.clone(),patch.id.clone(),database.uuid()?,std.json.encode(patch)])?
+    let previous = database.one("SELECT patch FROM drafts WHERE key=? AND xref=?",[key.clone(),patch.id.clone()])?
+    if !previous.is_empty() { patch.addition = database.decode<shared.Patch>(previous)?.addition.clone() }
+    database.exec("INSERT INTO drafts VALUES(?,?,?,?) ON CONFLICT(key,xref) DO UPDATE SET operation=excluded.operation,patch=excluded.patch",[key.clone(),patch.id.clone(),database.uuid()?,std.json.encode(patch)])?
     database.exec("UPDATE copies SET generation=generation+1 WHERE key=?",[key.clone()])?
     let generation = database.one("SELECT generation FROM copies WHERE key=?",[key.clone()])?
     let count = std.num.parse_u64(database.one("SELECT count(*) FROM drafts WHERE key=?",[key.clone()])?) ?? 0
@@ -204,6 +211,7 @@ priv fn save_draft(mut s: State) -> str needs { database.Native, std.sys.Random,
     let refs = s.tree.people[i].media.clone()
     s.tree.people[i] = replica.tree.people[i].clone()
     s.tree.people[i].media = move refs
+    shared.refresh_lineage(mut s.tree)
     ""
 }
 
@@ -218,19 +226,29 @@ priv fn prepare_pull(mut row: Choice, user: str) -> shared.Pull needs { database
         if row.remote.role != "owner" || row.remote.digest.is_empty() || database.one("SELECT digest FROM trees WHERE id=?",[id.clone()])? != row.remote.digest { fail database.error() }
         let base = if row.saved { saved_copy(row.key)?.tree.clone() } else { shared.import_bytes(database.original_bytes(id)?) }
         let local = database.load(id,false)?
-        if local.people.len() != base.people.len() { fail database.error() }
+        let positions: Map<str,u64> = Map.new()
+        for i in 0..base.people.len() { positions.insert(base.people[i].id.clone(),i) }
         row.revision = database.info(id)?.revision
         for i in 0..local.people.len() {
-            if local.people[i].id != base.people[i].id { fail database.error() }
-            let before = shared.details(base.people[i])
+            let person = local.people[i]
+            let before = shared.details(person)
+            if positions.lookup(person.id) is .Some(j) {
+                before = shared.details(base.people[j])
+            } else {
+                let .Some(a) = person.addition else { fail database.error() }
+                input.additions.push(a.clone())
+                before = a.details.clone()
+            }
             let after = shared.details(local.people[i])
             if std.json.encode(before) != std.json.encode(after) {
                 input.edits.push(shared.Patch { id: local.people[i].id.clone(), base: move before, details: move after })
             }
         }
     } else if row.saved {
-        for patch in database.rows("SELECT patch FROM drafts WHERE key=?",[row.key.clone()])? {
-            input.edits.push(database.decode<shared.Patch>(patch)?)
+        for patch in database.rows("SELECT patch FROM drafts WHERE key=? ORDER BY rowid",[row.key.clone()])? {
+            let edit = database.decode<shared.Patch>(patch)?
+            if edit.addition is .Some(a) { input.additions.push(a.clone()) }
+            if std.json.encode(edit.base) != std.json.encode(edit.details) { input.edits.push(move edit) }
         }
     }
     let scope = if row.link { row.local.clone() } else { row.key.clone() }
@@ -248,17 +266,42 @@ priv fn apply_pull(mut row: Choice, replica: shared.Replica, profile: str) needs
         if replica.role != "owner" { fail database.error() }
         let local = database.load(row.local,false)?
         let revision = database.info(row.local)?.revision
-        if revision != row.revision || local.people.len() != replica.tree.people.len() { fail database.error() }
-        for i in 0..local.people.len() {
-            if local.people[i].id != replica.tree.people[i].id { fail database.error() }
-            let d = shared.details(replica.tree.people[i])
+        if revision != row.revision { fail database.error() }
+        let positions: Map<str,u64> = Map.new()
+        for i in 0..local.people.len() { positions.insert(local.people[i].id.clone(),i) }
+        for person in replica.tree.people {
+            if !positions.contains(person.id) {
+                let .Some(a) = person.addition else { fail database.error() }
+                let next = local.people.len()
+                if !database.append_person(row.local,mut local,a,"server",false)?.is_empty() { fail database.error() }
+                if local.people[next].id != person.id { fail database.error() }
+                positions.insert(person.id.clone(),next)
+                revision += 1
+            }
+            let .Some(i) = positions.lookup(person.id) else { fail database.error() }
+            // An older server drops parent choices it does not know. Keep ours.
+            if std.json.encode(local.people[i].addition) != std.json.encode(person.addition) { fail database.error() }
+            let d = shared.details(person)
             if std.json.encode(shared.details(local.people[i])) == std.json.encode(d) { continue }
             local.people[i].editable = true
             if !shared.update_details(mut local,i,d).is_empty() { fail database.error() }
             let _ = database.record(row.local,mut local.people[i],"server",revision,false,true)?
             revision += 1
         }
+        if local.people.len() != replica.tree.people.len() { fail database.error() }
+        database.copy_relations(row.local,mut local,replica.tree)?
         database.exec("DELETE FROM pending WHERE operation IN (SELECT operation FROM changes WHERE tree=?)",[row.local.clone()])?
+    }
+    // Older servers may ignore additions. Only clear drafts once each new
+    // record is present in the returned snapshot.
+    if row.saved && !row.link {
+        let ids: Map<str,u64> = Map.new()
+        for i in 0..replica.tree.people.len() { ids.insert(replica.tree.people[i].id.clone(),i) }
+        for text in database.rows("SELECT patch FROM drafts WHERE key=?",[row.key.clone()])? {
+            let patch = database.decode<shared.Patch>(text)?
+            let .Some(i) = ids.lookup(patch.id) else { fail database.error() }
+            if patch.addition.is_some() && std.json.encode(patch.addition) != std.json.encode(replica.tree.people[i].addition) { fail database.error() }
+        }
     }
     if !row.uploading.is_empty() {
         let acknowledged = false

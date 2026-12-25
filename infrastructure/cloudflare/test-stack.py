@@ -57,6 +57,10 @@ with tempfile.TemporaryDirectory() as state:
         result=request(path+'/media',payload,{'X-Person':tree['tree']['people'][0]['id'],'X-Filename':'photo.jpg','X-Revision':'0'})
         media=path+'/media/'+result['tree']['objects'][-1]['files'][0]['attachment']
         assert request(media)==payload
+        child={'key':'12345678-1234-4123-8123-123456789012','anchor':tree['tree']['people'][0]['id'],'relation':'child',
+               'details':{'name':'New child','birth':'','birthplace':'','death':'','deathplace':'','deceased':False}}
+        added=request(path+'/people',{'revision':1,'addition':child})
+        assert added['tree']['people'][-1]['parents']==[0]
         data=io.BytesIO()
         with zipfile.ZipFile(data,'w') as z:
             for f in ['media/clara.jpg','media/james.jpg','media/piano.wav','media/reunion.txt','example.ged']:
@@ -72,13 +76,15 @@ with tempfile.TemporaryDirectory() as state:
     with server(state):
         assert request('/api/me')['id']==owner['id']
         assert request('/api/trees/'+big['id'])['tree']['people'][0]['name']=='Large'
-        assert request(path)['revision']==1
+        assert request(path)['revision']==2
         assert request(media)==payload and request(archive)==before
         proof='d'*64
         request('/api/approve',{'challenge':hashlib.sha256(proof.encode()).hexdigest(),'sync':True},status=204)
         token=request('/api/exchange',proof.encode()).decode()
         device={'Authorization':'Bearer '+token,'Cookie':''}
         replica=request('/api/sync/tree',{'account':owner['id'],'id':tree['id'],'media':True},device)
+        assert replica['tree']['people'][-1]['name']=='New child'
+        assert len(replica['tree']['people'])-1 in replica['tree']['people'][0]['children']
         assert base64.b64decode(replica['tree']['objects'][-1]['files'][0]['content'])==payload
         request('/api/logout',{},status=204)
         request(media,status=401)

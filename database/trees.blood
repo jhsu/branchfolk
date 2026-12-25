@@ -13,12 +13,13 @@ pub fn migrate(kind: str) needs { Native } fails { std.sys.IoError } {
         exec("CREATE TABLE changes(operation TEXT PRIMARY KEY, tree TEXT NOT NULL REFERENCES trees(id), revision INTEGER NOT NULL, person TEXT NOT NULL REFERENCES people(uid), actor TEXT NOT NULL, payload TEXT NOT NULL, created INTEGER DEFAULT(unixepoch()), UNIQUE(tree,revision))", [])?
         exec("CREATE TABLE pending(operation TEXT PRIMARY KEY REFERENCES changes(operation), base_version INTEGER NOT NULL)", [])?
         exec("PRAGMA user_version=1", [])?
-    } else if version != "1" && version != "2" && version != "3" && version != "4" { fail error() }
+    } else if version != "1" && version != "2" && version != "3" && version != "4" && version != "5" { fail error() }
     if one("SELECT kind FROM installation", [])? != kind { fail error() }
     if version == "0" || version == "1" {
         exec("CREATE TABLE originals(tree TEXT PRIMARY KEY REFERENCES trees(id), source BLOB NOT NULL)", [])?
         exec("PRAGMA user_version=2", [])?
     }
+    if version == "5" { return }
     if version != "4" {
         for id in rows("SELECT tree FROM originals", [])? {
             let parsed = shared.import_bytes(original_bytes(id)?)
@@ -30,8 +31,11 @@ pub fn migrate(kind: str) needs { Native } fails { std.sys.IoError } {
                 i += 1
             }
         }
-        exec("PRAGMA user_version=4", [])?
     }
+    for id in rows("SELECT tree FROM originals", [])? {
+        index_profiles(id,original_bytes(id)?)?
+    }
+    exec("PRAGMA user_version=5", [])?
 }
 
 @derive(std.Json)
@@ -55,7 +59,7 @@ pub fn existing(owner: str, digest: str) -> str needs { Native } fails { std.sys
 pub fn create(owner: str, digest: str, title: str, example: bool, mut tree: shared.Tree) -> str needs { Native, std.sys.Random, std.sys.Clock } fails { std.sys.IoError } {
     let id = uuid()?
     for family in mut tree.families { family.uid = uuid()? }
-    let metadata = shared.Tree { people: [], families: tree.families.clone(), bundled: tree.bundled, unresolved: tree.unresolved }
+    let metadata = shared.Tree { profile_schema: 1, people: [], families: tree.families.clone(), bundled: tree.bundled, unresolved: tree.unresolved }
     exec("INSERT INTO trees(id,owner,digest,title,example,metadata) VALUES(?,?,?,?,?,?)", [id.clone(),owner.clone(),digest.clone(),title.clone(),if example { "1" } else { "0" },std.json.encode(metadata)])?
     let pos: u64 = 0
     for p in mut tree.people {
@@ -78,6 +82,8 @@ pub fn load(id: str, media: bool) -> shared.Tree needs { Native } fails { std.sy
     for row in rows("SELECT record FROM people WHERE tree=? ORDER BY position", [id.clone()])? {
         tree.people.push(decode<shared.Person>(row)?)
     }
+    for p in mut tree.people { shared.mark_witnessed(mut p) }
+    shared.derive_lineage(mut tree)
     if media {
         for row in rows("SELECT record FROM media WHERE tree=? ORDER BY position", [id.clone()])? {
             tree.objects.push(decode<shared.MediaObject>(row)?)
@@ -120,4 +126,92 @@ pub fn record(tree: str, mut person: shared.Person, actor: str, revision: u64, o
         exec("INSERT INTO pending(operation,base_version) VALUES(?,?)", [change.operation.clone(),"$base"])?
     }
     change
+}
+
+// Save the other side of a relationship without a revision of its own.
+priv fn store_person(id: str, mut person: shared.Person) needs { Native } fails { std.sys.IoError } {
+    person.version += 1
+    let p = person.clone()
+    p.editable = false
+    exec("UPDATE people SET record=?,version=version+1 WHERE tree=? AND uid=?",[std.json.encode(p),id.clone(),p.uid.clone()])?
+}
+
+// Couple events go first, so a partner link and its last shared event can be
+// removed together. One revision covers everyone involved.
+pub fn relate(id: str, mut tree: shared.Tree, index: u64, links: Vec<shared.Relation>, couples: Vec<shared.CoupleEvent>, actor: str) -> str needs { Native, std.sys.Clock, std.sys.Random } fails { std.sys.IoError } {
+    let touched: Vec<u64> = []
+    let before = tree.people[index].events.clone()
+    for c in couples {
+        let error = shared.change_couple_event(mut tree,index,before,c,mut touched)
+        if !error.is_empty() { return error }
+    }
+    for link in links {
+        let error = shared.relate(mut tree,index,link,mut touched)
+        if !error.is_empty() { return error }
+    }
+    shared.derive_lineage(mut tree)
+    for i in touched { store_person(id,mut tree.people[i])? }
+    let revision = info(id)?.revision
+    let _ = record(id,mut tree.people[index],actor,revision,false,true)?
+    ""
+}
+
+// Refresh a linked local import from a complete server snapshot.
+pub fn copy_relations(id: str, mut tree: shared.Tree, remote: shared.Tree) needs { Native } fails { std.sys.IoError } {
+    for i in shared.copy_relations(mut tree,remote) { store_person(id,mut tree.people[i])? }
+}
+
+// Called inside the caller's transaction. Keep dense indices append-only,
+// and record one revision for the two sides of a relationship.
+pub fn append_person(id: str, mut tree: shared.Tree, a: shared.Addition, actor: str, offline: bool) -> str needs { Native, std.sys.Clock, std.sys.Random } fails { std.sys.IoError } {
+    let n = tree.people.len()
+    let error = shared.add_person(mut tree,a)
+    if !error.is_empty() { return error }
+    tree.people[n].uid = uuid()?
+    tree.people[n].editable = false
+    exec("INSERT INTO people(uid,tree,position,xref,version,record) VALUES(?,?,?,?,0,?)",[tree.people[n].uid.clone(),id.clone(),"$n",tree.people[n].id.clone(),std.json.encode(tree.people[n])])?
+    for i in 0..n {
+        if tree.people[i].id != a.anchor && !a.parents.contains(tree.people[i].id) { continue }
+        store_person(id,mut tree.people[i])?
+    }
+    let revision = info(id)?.revision
+    let _ = record(id,mut tree.people[n],actor,revision,offline,true)?
+    tree.people[n].editable = true
+    ""
+}
+
+// Refresh only data derived from the immutable import. Preserve profile edits,
+// app-created relatives, media references, family scopes and revision history.
+pub fn index_profiles(id: str, source: [u8]) needs { Native } fails { std.sys.IoError } {
+    let parsed = shared.import_bytes(source)
+    if !parsed.error.is_empty() { fail error() }
+    let current = load(id,false)?
+    if current.people.len() < parsed.people.len() || current.families.len() != parsed.families.len() { fail error() }
+    for i in 0..parsed.people.len() {
+        let p = current.people[i].clone()
+        let imported = parsed.people[i]
+        if p.id != imported.id { fail error() }
+        if p.version == 0 && p.name == p.id { p.name = imported.name.clone() }
+        p.parent_links = imported.parent_links.clone()
+        p.names = imported.names.clone()
+        p.aliases = imported.aliases.clone()
+        p.events = imported.events.clone()
+        p.fields = imported.fields.clone()
+        p.associations = imported.associations.clone()
+        p.birth_witnesses = imported.birth_witnesses.clone()
+        p.death_witnesses = imported.death_witnesses.clone()
+        p.birth_fields = shared.current_fields(imported.birth_fields,p.birth != imported.birth,p.birthplace != imported.birthplace)
+        if p.deceased || !p.death.is_empty() || !p.deathplace.is_empty() || p.version == 0 {
+            p.death_fields = shared.current_fields(imported.death_fields,p.death != imported.death,p.deathplace != imported.deathplace)
+        }
+        for partner in imported.partners {
+            if !p.partners.contains(partner) { p.partners.push(partner) }
+        }
+        exec("UPDATE people SET record=? WHERE tree=? AND uid=?",[std.json.encode(p),id.clone(),p.uid.clone()])?
+    }
+    for i in 0..parsed.families.len() {
+        if parsed.families[i].id != current.families[i].id { fail error() }
+        parsed.families[i].uid = current.families[i].uid.clone()
+    }
+    exec("UPDATE trees SET metadata=json_set(metadata,'$.families',json(?),'$.profile_schema',1) WHERE id=?",[std.json.encode(parsed.families),id.clone()])?
 }

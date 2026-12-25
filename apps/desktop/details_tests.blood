@@ -28,3 +28,65 @@ test "profile edits respect grants, cancellation and selection changes" {
     update(mut s, .Focus(1), mut cmds)
     assert !s.editing && s.focus == 1
 }
+
+test "desktop add and edit use a single draft for names, facts, dates and notes" {
+    let s = initial(sample())
+    s.tree.admin = true
+    let cmds = ui.Cmds.new<Msg>()
+    begin_add(mut s,"person")
+    update(mut s,.Draft { field: .Name, value: "Mia" },mut cmds)
+    update(mut s,.Draft { field: .Sex, value: "F" },mut cmds)
+    update(mut s,go("Names",0),mut cmds)
+    update(mut s,.Form(.Choose("NAME")),mut cmds)
+    update(mut s,.Draft { field: .Recorded, value: "Mia Clark" },mut cmds)
+    update(mut s,.Draft { field: .Attribute { index: 2, line: 0 }, value: "Mimi" },mut cmds)
+    update(mut s,go("Events",0),mut cmds)
+    update(mut s,.Form(.Choose("OCCU")),mut cmds)
+    update(mut s,.Draft { field: .Value, value: "Teacher" },mut cmds)
+    update(mut s,.Draft { field: .Date, value: "1923" },mut cmds)
+    update(mut s,go("Additional",0),mut cmds)
+    update(mut s,.Form(.Choose("NOTE")),mut cmds)
+    update(mut s,.Draft { field: .Attribute { index: 0, line: 0 }, value: "Story" },mut cmds)
+    update(mut s,.Form(.Line(0)),mut cmds)
+    update(mut s,.Draft { field: .Attribute { index: 0, line: 1 }, value: "Part two" },mut cmds)
+    let a = shared.Addition { key: "12345678-1234-1234-1234-123456789abc", relation: "person", details: s.draft.clone() }
+    assert shared.add_person(mut s.tree,a).is_empty()
+    s.focus = s.tree.people.len()-1
+    begin_edit(mut s)
+    assert s.draft.sex == "F" && s.draft.names[0].text == "Mia Clark"
+    assert s.tree.people[s.focus].aliases.contains("Mimi")
+    assert s.draft.events[0].date == "1923" && s.draft.events[0].value == "Teacher"
+    assert s.draft.fields[0].value == "Story\nPart two"
+    update(mut s,go("Event",0),mut cmds)
+    update(mut s,.Form(.DeleteRow),mut cmds)
+    update(mut s,.SaveDetails,mut cmds)
+    assert s.tree.people[s.focus].events.is_empty()
+}
+
+test "the editor opens at an event, guards unsaved work and hides shared events" {
+    let s = initial(sample())
+    let cmds = ui.Cmds.new<Msg>()
+    s.tree.people[0].events = [
+        shared.LifeEvent { tag: "MARR", label: "Married", date: "1920", linked: true, partners: [1] },
+        shared.LifeEvent { tag: "OCCU", label: "Occupation", value: "Teacher", date: "1923" }
+    ]
+    update(mut s,.EditAt(FormPage { name: "Events" }),mut cmds)
+    assert !s.editing
+    s.tree.people[0].editable = true
+    assert event_page(s,s.tree.people[0].events[0]).is_none()
+    let .Some(page) = event_page(s,s.tree.people[0].events[1]) else { assert false; return }
+    assert page.name == "Event" && page.index == 0
+    update(mut s,.EditAt(move page),mut cmds)
+    assert s.editing && s.draft.events[s.form.index].value == "Teacher"
+    update(mut s,.CancelEdit,mut cmds)
+    assert !s.editing
+    update(mut s,.EditAt(FormPage { name: "Event" }),mut cmds)
+    update(mut s,.Draft { field: .Value, value: "Principal" },mut cmds)
+    update(mut s,.CancelEdit,mut cmds)
+    assert s.editing && s.discarding
+    update(mut s,.KeepEditing,mut cmds)
+    assert s.editing && !s.discarding && s.draft.events[0].value == "Principal"
+    update(mut s,.CancelEdit,mut cmds)
+    update(mut s,.Discard,mut cmds)
+    assert !s.editing && s.tree.people[0].events[1].value == "Teacher"
+}

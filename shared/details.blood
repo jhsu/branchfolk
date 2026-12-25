@@ -10,13 +10,20 @@ pub struct Details {
     pub death: str
     pub deathplace: str
     pub deceased: bool
+    pub extended: bool = false
+    pub sex: str = ""
+    pub names: Vec<PersonalName> = []
+    pub fields: Vec<Attribute> = []
+    pub birth_fields: Vec<Attribute> = []
+    pub death_fields: Vec<Attribute> = []
+    pub events: Vec<LifeEvent> = []
 }
 
-pub fn details(p: Person) -> Details {
+priv fn core_details(p: Person) -> Details {
     Details {
         name: p.name.clone(), birth: p.birth.clone(), birthplace: p.birthplace.clone(),
         death: p.death.clone(), deathplace: p.deathplace.clone(),
-        deceased: p.deceased || !p.death.is_empty() || !p.deathplace.is_empty()
+        deceased: p.deceased || !p.death_fields.is_empty() || !p.death_witnesses.is_empty() || !p.death.is_empty() || !p.deathplace.is_empty()
     }
 }
 
@@ -36,11 +43,183 @@ pub fn update_details(mut tree: Tree, index: u64, d: Details) -> str {
     if !d.deceased && (!d.death.trim().is_empty() || !d.deathplace.trim().is_empty()) {
         return "Check Deceased or clear death details."
     }
+    let previous_sex = tree.people[index].sex.clone()
+    if d.extended {
+        let error = apply_profile(mut tree.people[index],d)
+        if !error.is_empty() { return error }
+    } else {
+        let old = core_details(tree.people[index])
+        tree.people[index].birth_fields = current_fields(tree.people[index].birth_fields,old.birth != d.birth.trim(),old.birthplace != d.birthplace.trim())
+        tree.people[index].death_fields = current_fields(tree.people[index].death_fields,old.death != d.death.trim(),old.deathplace != d.deathplace.trim())
+    }
     tree.people[index].name = d.name.trim()
     tree.people[index].birth = d.birth.trim()
     tree.people[index].birthplace = d.birthplace.trim()
     tree.people[index].deceased = d.deceased
     tree.people[index].death = d.death.trim()
     tree.people[index].deathplace = d.deathplace.trim()
+    if previous_sex != tree.people[index].sex { refresh_lineage(mut tree) }
     ""
+}
+
+// Older clients and queued patches only supply the six core values.
+pub fn matches_details(person: Person, expected: Details) -> bool {
+    let current = if expected.extended { details(person) } else { core_details(person) }
+    std.json.encode(current) == std.json.encode(expected)
+}
+
+pub fn editable_event(e: LifeEvent) -> bool {
+    !e.linked && e.partners.is_empty()
+}
+
+pub fn details(p: Person) -> Details {
+    let d = core_details(p)
+    d.extended = true
+    d.sex = p.sex.clone()
+    d.names = p.names.clone()
+    d.fields = p.fields.clone()
+    d.birth_fields = p.birth_fields.clone()
+    d.death_fields = p.death_fields.clone()
+    d.events = p.events.filter { e => editable_event(e) }
+    for e in mut d.events { e.witnesses = [] }
+    d
+}
+
+priv fn clean_fields(mut fields: Vec<Attribute>) -> bool {
+    for f in mut fields {
+        let label = attribute_label(f.path)
+        if label.is_empty() || f.value.len() > 131072 || !valid_line(f.reference,512) { return false }
+        for c in f.value.chars() {
+            if (c < 32 && c != 10 && c != 13 && c != 9) || c == 127 { return false }
+        }
+        f.label = move label
+    }
+    fields = fields.filter { f => !f.value.trim().is_empty() }
+    true
+}
+
+priv fn clean_event(mut e: LifeEvent) -> bool {
+    let label = event_label(e.tag)
+    if label.is_empty() || e.tag == "BIRT" || e.tag == "DEAT" || !valid_line(e.label,512) || !valid_line(e.value,4096) ||
+        !valid_line(e.date,200) || !valid_line(e.place,512) || !clean_fields(mut e.fields) { return false }
+    if (e.tag != "EVEN" && e.tag != "FACT") || e.label.trim().is_empty() { e.label = move label }
+    true
+}
+
+// Redacted records never own private data. Merge on the server, using the
+// unprojected record. A private attachment to a name/event prevents removing
+// that row through a partial snapshot.
+priv fn restore_private(mut fields: Vec<Attribute>, original: Vec<Attribute>) -> bool {
+    if safe_fields(fields).len() != fields.len() { return false }
+    for f in original { if !public_field(f) { fields.push(f.clone()) } }
+    true
+}
+
+priv fn same_event(a: LifeEvent, b: LifeEvent) -> bool {
+    a.tag == b.tag && a.date == b.date && a.value == b.value && a.place == b.place
+}
+
+// Rows are matched by position. Refuse a row that now holds a different
+// original, or hidden notes would silently follow the wrong name or event.
+priv fn rows_moved(d: Details, original: Details) -> bool {
+    for i in 0..std.num.min(d.events.len(),original.events.len()) {
+        if safe_fields(original.events[i].fields).len() == original.events[i].fields.len() || same_event(d.events[i],original.events[i]) { continue }
+        for j in 0..original.events.len() { if j != i && same_event(d.events[i],original.events[j]) { return true } }
+    }
+    for i in 0..std.num.min(d.names.len(),original.names.len()) {
+        if safe_fields(original.names[i].parts).len() == original.names[i].parts.len() || d.names[i].text == original.names[i].text { continue }
+        for j in 0..original.names.len() { if j != i && d.names[i].text == original.names[j].text { return true } }
+    }
+    false
+}
+
+pub fn merge_scoped(mut d: Details, person: Person) -> bool {
+    if !d.extended { return true }
+    let original = details(person)
+    if rows_moved(d,original) { return false }
+    if !restore_private(mut d.fields,original.fields) ||
+       !restore_private(mut d.birth_fields,original.birth_fields) ||
+       !restore_private(mut d.death_fields,original.death_fields) { return false }
+    for i in 0..d.names.len() {
+        if i < original.names.len() {
+            if !restore_private(mut d.names[i].parts,original.names[i].parts) { return false }
+        } else if !restore_private(mut d.names[i].parts,[]) { return false }
+    }
+    for i in 0..original.names.len() {
+        if d.names.len() < original.names.len() && safe_fields(original.names[i].parts).len() != original.names[i].parts.len() { return false }
+    }
+    for i in 0..d.events.len() {
+        if i < original.events.len() {
+            if original.events[i].tag != d.events[i].tag && safe_fields(original.events[i].fields).len() != original.events[i].fields.len() { return false }
+            if !restore_private(mut d.events[i].fields,original.events[i].fields) { return false }
+        } else if !restore_private(mut d.events[i].fields,[]) { return false }
+    }
+    for i in 0..original.events.len() {
+        if d.events.len() < original.events.len() && safe_fields(original.events[i].fields).len() != original.events[i].fields.len() { return false }
+    }
+    true
+}
+
+priv fn apply_profile(mut p: Person, d: Details) -> str {
+    let sexes: Vec<str> = ["","M","F","X","U"]
+    let parts: Vec<str> = ["NPFX","GIVN","SPFX","SURN","NSFX"]
+    if !sexes.contains(d.sex) { return "Choose a recorded sex." }
+    if std.json.encode(d).len() > 524288 { return "Person details must fit in 512 KiB." }
+    let names = d.names.clone()
+    let fields = d.fields.clone()
+    let birth = d.birth_fields.clone()
+    let death = d.death_fields.clone()
+    if p.birthplace != d.birthplace.trim() && std.json.encode(birth) == std.json.encode(p.birth_fields) { birth = current_fields(birth,false,true) }
+    if p.deathplace != d.deathplace.trim() && std.json.encode(death) == std.json.encode(p.death_fields) { death = current_fields(death,false,true) }
+    if !clean_fields(mut fields) || !clean_fields(mut birth) || !clean_fields(mut death) { return "Check the person fields and text lengths." }
+    if !d.deceased && !death.is_empty() { return "Check Deceased or clear the death details." }
+    let aliases: Vec<str> = []
+    for n in mut names {
+        if !valid_line(n.text,512) || !clean_fields(mut n.parts) { return "Check the recorded name and its parts." }
+        let pieces: Vec<str> = []
+        for part in n.parts.clone() {
+            if part.path == "NICK" || part.path == "TRAN" { alias(mut aliases,part.value,d.name) }
+            if parts.contains(part.path) { pieces.push(part.value.clone()) }
+        }
+        n.text = n.text.trim()
+        if n.text.is_empty() { n.text = std.text.join(pieces," ") }
+        if n.text.is_empty() && !n.parts.is_empty() { n.text = d.name.trim() }
+        alias(mut aliases,n.text,d.name)
+    }
+    for f in fields { if f.path == "NICK" { alias(mut aliases,f.value,d.name) } }
+    let witnessed: Map<str,u64> = Map.new()
+    for i in 0..p.events.len() {
+        if editable_event(p.events[i]) && !p.events[i].witness_key.is_empty() { witnessed.insert(p.events[i].witness_key.clone(),i) }
+    }
+    let events = d.events.clone()
+    for e in mut events {
+        if !e.witnesses.is_empty() { return "Witness links cannot be changed here." }
+        if !e.witness_key.is_empty() {
+            let .Some(i) = witnessed.remove(e.witness_key) else { return "Unknown witnessed event." }
+            e.witnesses = p.events[i].witnesses.clone()
+        }
+        if !editable_event(e) || e.tag == "BIRT" || e.tag == "DEAT" { return "Use the individual event fields only." }
+        if !clean_event(mut e) { return "Check the event type, date, place and description." }
+    }
+    if witnessed.len() > 0 { return "Keep events with witness links." }
+    for e in p.events { if !editable_event(e) { events.push(e.clone()) } }
+    sort_events(mut events)
+    p.sex = d.sex.clone()
+    p.names = names.filter { n => !n.text.is_empty() }
+    p.aliases = move aliases
+    p.fields = move fields
+    p.birth_fields = move birth
+    p.death_fields = move death
+    p.events = move events
+    ""
+}
+
+// Keep witness links out of editable payloads. The key identifies a previously
+// imported event within this person, even after the user changes its date.
+pub fn mark_witnessed(mut p: Person) {
+    for i in 0..p.events.len() {
+        if !p.events[i].witnesses.is_empty() && p.events[i].witness_key.is_empty() && editable_event(p.events[i]) {
+            p.events[i].witness_key = "event-$i"
+        }
+    }
 }

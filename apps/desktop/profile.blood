@@ -1,0 +1,194 @@
+namespace desktop
+
+priv fn category(path: str) -> str {
+    if path.starts_with("SOUR") { return "Sources" }
+    if path.contains("NOTE") { return "Notes" }
+    "Overview"
+}
+
+priv fn show_fields(mut v: ui.View<Msg>, fields: Vec<shared.Attribute>, section: str, prefix: str, muted: ui.StyleId) -> bool {
+    let shown = false
+    for i in 0..fields.len() {
+        let f = fields[i]
+        if !section.is_empty() && category(f.path) != section { continue }
+        if !shown && !prefix.is_empty() { v.text("context",prefix,muted) }
+        shown = true
+        let value = if f.path == "TYPE" || f.path == "FAMC.ADOP" { shared.role_label(f.value) } else { f.value.clone() }
+        v.text("field$i","${f.label} · $value",ui.StyleId.none())
+    }
+    shown
+}
+
+priv fn profile_sections(s: State, person: shared.Person, mut v: ui.View<Msg>, muted: ui.StyleId) {
+    let tab = s.section.clone()
+    let active = v.style(ui.Style { radius: 7.0, bg: .Some(ui.Color.from_rgb(0x28634f,1.0)) })
+    for row in [["Overview","Timeline","Family"],["Media","Sources","Notes"]] {
+        v.row(row[0],ui.Box { gap: 5.0 }) { mut v =>
+            for name in row {
+                v.button_box(name,name,.Fixed(82.0),.Fixed(32.0),if name == tab { active } else { ui.StyleId.none() },.Section(name.clone()))
+            }
+        }
+    }
+    if tab == "Overview" || tab == "Family" { profile_controls(s,person,mut v,muted) }
+    if tab == "Media" {
+        media_panel(s,person,mut v,muted)
+        if person.media.is_empty() { v.text("empty","No media attached.",muted) }
+        return
+    }
+    if tab == "Family" {
+        for i in person.partners { v.button("partnerLink$i","Partner · ${s.tree.people[i].name}",.Focus(i)) }
+        let siblings = person.siblings.clone()
+        for parent in person.parents {
+            for i in s.tree.people[parent].children {
+                if i != s.focus && !siblings.contains(i) { siblings.push(i) }
+            }
+        }
+        for i in siblings { v.button("siblingLink$i","Sibling · ${s.tree.people[i].name}",.Focus(i)) }
+        for j in 0..person.associations.len() {
+            let a = person.associations[j]
+            if !a.context.is_empty() { v.text("context$j",a.context,muted) }
+            v.button("associate$j","${shared.role_label(a.role)} · ${s.tree.people[a.person].name}",.Focus(a.person))
+        }
+        family_links(s,person,mut v,muted)
+        return
+    }
+    let events = shared.timeline(person)
+    if tab == "Overview" {
+        for f in person.fields {
+            if category(f.path) == "Notes" {
+                v.text("about","ABOUT",muted)
+                v.text("bio",f.value,ui.StyleId.none())
+                break
+            }
+        }
+        if !person.names.is_empty() { v.text("names","NAMES",muted) }
+        for i in 0..person.names.len() {
+            v.col("name$i",ui.Box { gap: 4.0 }) { mut v =>
+                v.text("text",person.names[i].text,ui.StyleId.none())
+                let _ = show_fields(mut v,person.names[i].parts,tab,"",muted)
+            }
+        }
+        if person.names.is_empty() && !person.aliases.is_empty() { v.text("aliases","Also known as: ${std.text.join(person.aliases,", ")}",muted) }
+        v.text("facts","PERSONAL DETAILS",muted)
+        if !person.sex.is_empty() {
+            let sex = match person.sex { "F" => "Female", "M" => "Male", "X" => "Other", _ => "Unknown" }
+            v.text("sex","Sex · $sex",ui.StyleId.none())
+        }
+        let _ = show_fields(mut v,person.fields,tab,"",muted)
+        for i in 0..events.len() {
+            let e = events[i]
+            if !e.value.is_empty() && e.value != "Y" { v.text("fact$i","${e.label} · ${e.value}",ui.StyleId.none()) }
+        }
+    }
+    if tab == "Notes" || tab == "Sources" {
+        if person.editable && s.tree.admin { v.button_box("addEvidence","+ Add ${if tab == "Notes" { "note" } else { "source" }}",.Fill,.Fixed(32.0),ui.StyleId.none(),.EditAt(FormPage { name: "Additional" })) }
+        let found = show_fields(mut v,person.fields,tab,"Person",muted)
+        for n in person.names {
+            for f in n.parts { if category(f.path) == tab { found = true } }
+        }
+        for i in 0..person.names.len() {
+            v.col("name$i",ui.Box { gap: 4.0 }) { mut v =>
+                let _ = show_fields(mut v,person.names[i].parts,tab,person.names[i].text,muted)
+            }
+        }
+        for i in 0..events.len() {
+            for f in events[i].fields { if category(f.path) == tab { found = true } }
+            v.col("ref$i",ui.Box { gap: 4.0 }) { mut v =>
+                let _ = show_fields(mut v,events[i].fields,tab,"${events[i].label}  ${events[i].date}",muted)
+            }
+        }
+        if !found { v.text("empty","No ${std.text.lower(tab)} available.",muted) }
+        return
+    }
+    v.text("events","LIFE EVENTS",muted)
+    if tab == "Timeline" {
+        if person.editable { v.button_box("addEvent","+ Add event or fact",.Fill,.Fixed(32.0),ui.StyleId.none(),.EditAt(FormPage { name: "Events", choosing: true })) }
+        life_timeline(s,person,events,mut v,muted)
+        return
+    }
+    for j in 0..events.len() {
+        let e = events[j]
+        if e.date.is_empty() && e.tag != "BIRT" && e.tag != "DEAT" { continue }
+        v.col("event$j",ui.Box { gap: 4.0 }) { mut v =>
+            v.text("when","${e.label}   ${e.date}",ui.StyleId.none())
+            event_content(s,e,mut v,muted)
+        }
+    }
+}
+
+priv fn life_timeline(s: State, person: shared.Person, events: Vec<shared.LifeEvent>, mut v: ui.View<Msg>, muted: ui.StyleId) {
+    let mint = ui.Color.from_rgb(0x89d9bc,1.0)
+    let line = v.style(ui.Style { bg: .Some(ui.Color.from_rgb(0x48776a,1.0)) })
+    let dot = v.style(ui.Style { radius: 5.0, border_w: 2.0, border: .Some(mint) })
+    let endpoint = v.style(ui.Style { radius: 5.0, bg: .Some(mint) })
+    let date = v.style(ui.Style { color: .Some(mint), font: ui.Font { face: ui.FACE_SEMIBOLD, size_pt: 12.0 } })
+    let title = v.style(ui.Style { font: ui.Font { face: ui.FACE_SEMIBOLD, size_pt: 15.0 } })
+    v.col("timeline",ui.Box {}) { mut v =>
+        for j in 0..events.len() {
+            let e = events[j]
+            let last = j+1 == events.len()
+            v.row("event$j",ui.Box { gap: 11.0 }) { mut v =>
+                // Stretch the connector with the content, including witnesses and notes.
+                v.col("track",ui.Box { w: .Fixed(14.0), h: .Fill, align: .Center }) { mut v =>
+                    v.rect("lead",ui.Box { w: .Fixed(2.0), h: .Fixed(3.0), style: if j == 0 { ui.StyleId.none() } else { line } })
+                    v.rect("marker",ui.Box { w: .Fixed(10.0), h: .Fixed(10.0), style: if j == 0 || last { endpoint } else { dot } })
+                    if !last { v.rect("tail",ui.Box { w: .Fixed(2.0), h: .Fill, style: line }) }
+                }
+                v.col("details",ui.Box { gap: 4.0, pad: ui.Insets { bottom: if last { 0.0 } else { 18.0 } } }) { mut v =>
+                    let age = if e.tag == "BIRT" { "" } else { shared.age_label(person.birth,e.date) }
+                    let when = if e.date.is_empty() { "Date unknown" } else { e.date.clone() }
+                    v.row("date",ui.Box { gap: 8.0, align: .Center }) { mut v =>
+                        v.text("when",when,date)
+                        if !age.is_empty() { v.space(); v.text("age",age,muted) }
+                    }
+                    v.row("heading",ui.Box { gap: 8.0, align: .Center }) { mut v =>
+                        v.text_box("event",e.label,.Fill,.Hug,title)
+                        if person.editable && event_page(s,e) is .Some(page) { v.button("edit","Edit",.EditAt(move page)) }
+                    }
+                    event_content(s,e,mut v,muted)
+                }
+            }
+        }
+    }
+}
+
+priv fn event_content(s: State, e: shared.LifeEvent, mut v: ui.View<Msg>, muted: ui.StyleId) {
+    if !e.value.is_empty() && e.value != "Y" { v.text_box("value",e.value,.Fill,.Hug,ui.StyleId.none()) }
+    let link = v.style(ui.Style { radius: 6.0, bg: .Some(ui.Color.from_rgb(0x29443d,1.0)), hover_bg: .Some(ui.Color.from_rgb(0x345b4e,1.0)), color: .Some(ui.Color.from_rgb(0xc2f1df,1.0)) })
+    for partner in e.partners { v.button_box("partner$partner",s.tree.people[partner].name,.Hug,.Fixed(24.0),link,.Focus(partner)) }
+    for k in 0..e.witnesses.len() {
+        let a = e.witnesses[k]
+        v.button_box("witness$k","${shared.role_label(a.role)} · ${s.tree.people[a.person].name}",.Hug,.Fixed(24.0),link,.Focus(a.person))
+    }
+    if !e.place.is_empty() { v.text_box("where",e.place,.Fill,.Hug,muted) }
+    let _ = show_fields(mut v,e.fields,"","",muted)
+    let url = shared.map_url(e.fields)
+    if !url.is_empty() { v.button("map","View on OpenStreetMap",.OpenMap(move url)) }
+}
+
+priv fn parent_label(child: shared.Person, parent: u64, reverse: bool) -> str {
+    let label = if child.adoptive.contains(parent) { if reverse { "Adopted · " } else { "Adoptive · " } } else if child.foster.contains(parent) { "Foster · " } else { "" }
+    for link in child.parent_links {
+        if link.person != parent { continue }
+        if link.pedigree == "BIRTH" { label.push("Birth · ") }
+        if !link.status.is_empty() { label.push("${shared.role_label(link.status)} · ") }
+        break
+    }
+    label
+}
+
+priv fn family_links(s: State, person: shared.Person, mut v: ui.View<Msg>, muted: ui.StyleId) {
+    v.text("parents", "PARENTS   ·   ${person.parents.len()}", muted)
+    if person.parents.is_empty() { v.text("none", "None recorded", ui.StyleId.none()) }
+    for i in person.parents {
+        let role = parent_label(person,i,false)
+        v.button_box("p$i", "$role${s.tree.people[i].name}", .Fill, .Fixed(38.0), ui.StyleId.none(), .Focus(i))
+    }
+    v.text("children", "CHILDREN   ·   ${person.children.len()}", muted)
+    if person.children.is_empty() { v.text("noChildren", "None recorded", muted) }
+    for i in person.children {
+        let child = s.tree.people[i]
+        let role = parent_label(child,s.focus,true)
+        v.button_box("c$i", "$role${child.name}", .Fill, .Fixed(38.0), ui.StyleId.none(), .Focus(i))
+    }
+}

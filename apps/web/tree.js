@@ -1,7 +1,10 @@
+import {PeopleLists} from "./lists.js"
+import {openEditor,editorOpen} from "./editor.js"
+import {shared} from "./person-form.js"
 import {signIn, configureAccount, chooseTree, request} from "./account.js"
 import { fillPortrait, mediaPanel, setMedia, linkFolder } from "./media.js"
 import { findPeople } from "./find.js"
-import { familyFan, directLine, layout, bounds, route, W, H } from "./layout.js"
+import { bloodline, familyFan, directLine, layout, listLayout, bounds, route, W, H } from "./layout.js"
 const $ = id => document.getElementById(id)
 const graph = $("graph"), canvas = $("canvas"), profile = $("profile")
 const search = $("search"), results = $("results")
@@ -61,94 +64,111 @@ function accessBar(p) {
     bar.classList.add("restricted")
     bar.setAttribute("role","status")
     bar.append(element("strong","","View only · " + access.actor),
-      element("span","","You don’t have permission to edit this person."))
+      element("span","","You don’t have permission to edit this person. Ask a tree owner for access."))
     return bar
   }
   const edit = element("button","primary",p.suggestible ? "Suggest changes" : "Edit details")
-  edit.onclick = () => showProfile(true)
+  edit.onclick = () => editPerson()
   bar.append(element("span","",access.actor + (access.admin ? " · Admin" : p.suggestible ? " · Contributor" : " · Can edit")), edit)
   return bar
 }
 
-function detailsForm(p) {
-  const form = element("form","details-form")
-  function field(key, label) {
-    const row = element("label","",label)
-    const input = element("input")
-    input.name = key
-    input.value = p[key]
-    row.append(input)
-    form.append(row)
-    return input
+// Permission checks here only shape the controls. The server enforces them.
+const canEdit = p => Boolean(p.editable || p.suggestible)
+function editPerson(target={}) {
+  const p=people[current]
+  if (!access || !canEdit(p)) return
+  const snapshot=access, index=current
+  openEditor({people,index,access,target,avatar,addRelative:startAdd,
+    save:changes=>saveDetails(p,snapshot,changes),
+    done:()=>profile.querySelector(".access button")?.focus()})
+}
+function startAdd(relation) {
+  if (!access?.admin) return
+  if (line) toggleLine(line.kind)
+  const snapshot=access, anchor=relation==="person" ? "" : people[current].id, key=crypto.randomUUID()
+  openEditor({people,index:current,access,relation,avatar,
+    save:({details,pedigree="",parents=[]})=>createPerson(snapshot,{key,anchor,relation,pedigree,parents,details})})
+}
+$("addPerson").onclick=()=>startAdd("person")
+
+function relativeButtons() {
+  const actions=element("div","add-relatives")
+  for(const kind of ["Parent","Partner","Sibling","Child"]) {
+    const control=element("button","","+ "+kind)
+    control.setAttribute("aria-label","Add "+kind.toLowerCase())
+    control.onclick=()=>startAdd(kind.toLowerCase())
+    actions.append(control)
   }
-  const name = field("name","Display name")
-  name.required = true
-  field("birth","Birth date")
-  field("birthplace","Birthplace")
-  const toggle = element("label","deceased","Deceased")
-  const deceased = element("input")
-  deceased.type = "checkbox"
-  deceased.checked = Boolean(p.deceased || p.death || p.deathplace)
-  toggle.prepend(deceased)
-  form.append(toggle)
-  const death = field("death","Death date")
-  const place = field("deathplace","Place of death")
-  function showDeathFields() {
-    death.parentElement.hidden = place.parentElement.hidden = !deceased.checked && !death.value && !place.value
-  }
-  deceased.onchange = showDeathFields
-  showDeathFields()
-  const save = element("button","primary",p.suggestible ? "Submit for review" : "Save")
-  const cancel = element("button","","Cancel")
-  cancel.type = "button"
-  cancel.onclick = () => { showProfile(); profile.querySelector(".access button")?.focus() }
-  const error = element("small")
-  error.setAttribute("role","alert")
-  form.append(error,save,cancel)
-  form.onkeydown = e => {
-    if (e.key === "Escape") { e.stopPropagation(); cancel.click() }
-  }
-  form.onsubmit = async e => {
-    e.preventDefault()
-    const snapshot = access
-    const details = {...Object.fromEntries(new FormData(form)),deceased:deceased.checked}
-    transfer(true)
-    for (const control of form.elements) control.disabled = true
-    try {
-      const res = await request(`/api/trees/${snapshot.id}/details`, {
-        method:"POST", headers:{"Content-Type":"application/json"},
-        body:JSON.stringify({revision:snapshot.revision,id:p.uid,details})
-      })
-      if (access !== snapshot) return
-      if (res.status === 403) {
-        p.suggestible = p.editable = false
-        if (form.isConnected) showProfile()
-        return
-      }
-      if (!res.ok) throw Error(await res.text() || "Unable to save these details.")
-      if (res.status === 202) {
-        if (form.isConnected) showProfile()
-        notice("Suggestion submitted for review.")
-        return
-      }
-      const result = await res.json()
-      if (access !== snapshot) return
-      access.revision = result.revision
-      Object.assign(p, result.details)
-      if(fan) drawFan(fan[0].id)
-      savedLabel()
-      for (const card of cards.values()) card.remove()
-      cards.clear()
-      if (form.isConnected || !profile.querySelector("form")) showProfile()
-      schedule()
-      if (command.open) refresh()
-    } catch (err) {
-      if (!form.isConnected) { if (access === snapshot) notice(err.message); return }
-      error.textContent = err.message
-      for (const control of form.elements) control.disabled = false
-    } finally { transfer(false) }
-  }
-  return form
+  const manage=element("button","manage","Link existing people or fix relationships")
+  manage.onclick=()=>editPerson({pane:"Family"})
+  actions.append(manage)
+  profile.append(element("h3","","Add relative"),actions)
+}
+
+async function createPerson(snapshot,addition) {
+  transfer(true)
+  try {
+    const res=await request(`/api/trees/${snapshot.id}/people`,{
+      method:"POST",headers:{"Content-Type":"application/json"},
+      body:JSON.stringify({revision:snapshot.revision,addition})
+    })
+    if (!res.ok) throw Error(await res.text() || "Unable to add person. Check your tree access.")
+    const {tree,example,...meta}=await res.json()
+    if (access!==snapshot) return
+    if(fan || filterMode!=="all") switchView(false,"all")
+    clearLine()
+    access={...meta,actor:tree.actor,admin:tree.admin,attach:tree.attach}
+    people=tree.people
+    configureAccount(access,people,tree.families)
+    setMedia(tree,example,meta.id,true)
+    scene=null
+    origins.clear()
+    savedLabel()
+    focusPerson(people.length-1)
+    if(command.open) refresh()
+  } finally { transfer(false) }
+}
+
+async function saveDetails(p,snapshot,changes) {
+  transfer(true)
+  try {
+    const res = await request(`/api/trees/${snapshot.id}/details`, {
+      method:"POST", headers:{"Content-Type":"application/json"},
+      body:JSON.stringify({revision:snapshot.revision,id:p.uid,snapshot:true,...changes})
+    })
+    if (res.status === 403) throw Error(await res.text() || "You no longer have permission to edit this person.")
+    if (!res.ok) throw Error(await res.text() || "Unable to save these details.")
+    if (access !== snapshot) return
+    if (res.status === 202) return notice("Suggestion submitted for review.")
+    const result = await res.json()
+    if (access !== snapshot) return
+    if (!result.tree) throw Error("Update the server before editing.")
+    access.revision = result.revision
+    const updated=new Map(result.tree.people.map(person=>[person.uid,person]))
+    for(const person of people) {
+      const next=updated.get(person.uid)
+      if(!next) return location.reload()
+      Object.assign(person,next)
+    }
+    configureAccount(access,people,result.tree.families)
+    savedLabel()
+    if(changes.links || changes.couples) {
+      // Links decide who is on the canvas and where.
+      if(line) toggleLine(line.kind)
+      origins.clear()
+      if(treeCamera) treeCamera.scene=null
+      if(filterMode==="list") showList()
+      else if(filterMode==="bloodline") showBloodline()
+      else if(!fan) { build(current); center() }
+    }
+    if(fan) drawFan(fan[0].id)
+    for (const card of cards.values()) card.remove()
+    cards.clear()
+    showProfile(section)
+    schedule()
+    if (command.open) refresh()
+  } finally { transfer(false) }
 }
 
 let line, original
@@ -156,8 +176,10 @@ const lineButton=$("lineage"), maternalButton=$("maternal"), eye=$("others")
 function updateLineControls() {
   lineButton.setAttribute("aria-pressed",String(line?.kind==="paternal"))
   maternalButton.setAttribute("aria-pressed",String(line?.kind==="maternal"))
-  eye.hidden=!line
+  $("traceOff").setAttribute("aria-pressed",String(!line))
+  eye.hidden=!line || !!fan || filterMode!=="all"
   eye.classList.toggle("isolated",Boolean(original))
+  eye.setAttribute("aria-pressed",String(Boolean(original)))
   eye.title=original ? "Show other relatives" : "Hide other relatives"
   eye.setAttribute("aria-label",eye.title)
   if (scene) $("summary").textContent=line ? line.scene.nodes.size+" on "+line.kind+" line" : scene.nodes.size+" of "+people.length+" on canvas"
@@ -201,13 +223,14 @@ function toggleOthers() {
   updateLineControls()
 }
 function toggleLine(kind) {
-  if (!access || profile.querySelector("form")) return
+  if (!access || editorOpen()) return
   if (kind && line?.kind!==kind) return renderLine(false,kind)
   if (original) toggleOthers()
   clearLine()
   showProfile()
   schedule()
 }
+$("traceOff").onclick=()=>{ if(line) toggleLine() }
 eye.onclick=toggleOthers
 lineButton.onclick=()=>toggleLine("paternal")
 maternalButton.onclick=()=>toggleLine("maternal")
@@ -271,7 +294,7 @@ function attachButton(p) {
       cards.clear()
       schedule()
       if(button.isConnected) {
-        showProfile()
+        showProfile("Media")
         profile.querySelector(".media:last-of-type")?.scrollIntoView({block:"nearest"})
       }
       notice("Attached "+file.name)
@@ -281,10 +304,12 @@ function attachButton(p) {
   return button
 }
 
-function showProfile(editing = false) {
-  maternalButton.disabled=editing || !Array.isArray(people[current]?.maternal)
+let section="Overview"
+function showProfile(name="Overview") {
+  section=name
+  maternalButton.disabled=!Array.isArray(people[current]?.maternal)
   maternalButton.title=Array.isArray(people[current]?.maternal) ? "Trace the recorded maternal line (mtDNA research)" : "Restart the updated server for maternal tracing"
-  lineButton.disabled=editing || !Array.isArray(people[current]?.paternal)
+  lineButton.disabled=!Array.isArray(people[current]?.paternal)
   lineButton.title=Array.isArray(people[current]?.paternal) ? "Trace the recorded paternal line (Y-DNA research)" : "Restart the updated server for paternal tracing"
   const p = people[current]
   const heading = element("div", "panel-heading")
@@ -297,41 +322,159 @@ function showProfile(editing = false) {
   heading.append(element("strong", "", "Person details"), close)
   profile.replaceChildren(heading, avatar(current), element("h2", "", p.name), element("small", "", "Record " + p.id))
   if (line) { heading.firstChild.textContent=line.kind==="maternal"?"Maternal line":"Paternal line"; linePanel(); profile.scrollTop=0; return }
-  if (editing && (p.editable || p.suggestible)) {
-    heading.firstChild.textContent = p.suggestible ? "Suggest changes" : "Edit details"
-    const form = detailsForm(p)
-    profile.append(form)
-    profile.scrollTop = 0
-    form.elements.namedItem("name").focus({preventScroll:true})
-    return
+  const editable=canEdit(p)
+  function tool(text,target) {
+    const control=element("button","panel-tool",text)
+    control.onclick=()=>editPerson(target)
+    profile.append(control)
   }
-  if (p.aliases.length) profile.append(element("small","","Also known as: " + p.aliases.join(" · ")))
-  profile.append(accessBar(p),element("h3", "", "Life events"))
-  const events=[{label:"Born",date:p.birth,place:p.birthplace},...(p.events||[])]
-  if(p.death || p.deathplace || p.deceased) events.push({label:"Died",date:p.death,place:p.deathplace})
-  for (const {label,date,place,partners=[]} of events) {
-    const row = element("div", "event")
-    const data = element("div", "", date || "Date unknown")
-    for (const id of partners) {
-      const link=element("button","partner",people[id].name)
-      link.onclick=()=>focusPerson(id)
-      data.append(link)
-    }
-    if (place) data.append(element("small", "", place))
-    row.append(element("span", "", label), data)
+  const events=[{label:"Born",tag:"BIRT",date:p.birth,place:p.birthplace,fields:p.birth_fields,witnesses:p.birth_witnesses},...(p.events||[])]
+  if(p.death || p.deathplace || p.deceased || p.death_fields?.length || p.death_witnesses?.length)
+    events.push({label:"Died",tag:"DEAT",date:p.death,place:p.deathplace,fields:p.death_fields,witnesses:p.death_witnesses})
+  const dateKey=date=>{
+    const match=date?.match(/\b(?:(?:(\d{1,2}) )?(JAN|FEB|MAR|APR|MAY|JUN|JUL|AUG|SEP|OCT|NOV|DEC) )?(\d{4})\b/)
+    if(!match) return Infinity
+    const month="JAN FEB MAR APR MAY JUN JUL AUG SEP OCT NOV DEC".split(" ").indexOf(match[2])+1
+    return Number(match[3])*10000+month*100+Number(match[1]||0)
+  }
+  events.sort((a,b)=>dateKey(a.date)-dateKey(b.date))
+  const start=dateKey(p.birth), end=dateKey(p.death)
+  const exact=d=>d%10000>=101 && d%100>0 && d%100<=31
+  const age=exact(start) && exact(end) && end>=start && [p.birth,p.death].every(d=>d.split(" ").length===3)
+    ? `Age ${Math.floor(end/10000)-Math.floor(start/10000)-Number(end%10000<start%10000)}` : ""
+  const summary=[p.birth && `Born ${p.birth}`,p.death && `Died ${p.death}`,age,p.events?.find(e=>e.tag==="OCCU")?.value].filter(Boolean)
+  if(summary.length) profile.append(element("small","life-summary",summary.join(" · ")))
+  const membership=element("button","panel-tool",memberAction())
+  membership.id="profileMembership"
+  membership.onclick=()=>changeMember(current,!members.has(current))
+  profile.append(membership)
+  const tabs=element("div","profile-tabs")
+  tabs.setAttribute("role","group")
+  tabs.setAttribute("aria-label","Person details")
+  profile.append(tabs)
+  const sections=["Overview","Timeline","Family","Media","Sources","Notes"]
+  function title(text) { profile.append(element("h3","",text)) }
+  function field(label,value) {
+    if(!value) return
+    const row=element("div","event")
+    row.append(element("span","",label),element("div","field-text",value))
     profile.append(row)
   }
-  mediaPanel(profile, p, () => $("folder").click(), access.attach && p.editable ? attachButton(p) : null)
-  for (const [label, ids] of [["Parents", p.parents], ["Children", p.children]]) {
-    profile.append(element("h3", "", label + " · " + ids.length))
-    if (!ids.length) profile.append(element("span", "", "None recorded"))
-    for (const id of ids) {
-      const row=button(id)
-      const [child,parent]=label==="Parents"?[p,id]:[people[id],current]
-      const role=child.adoptive?.includes(parent)?(label==="Parents"?"Adoptive":"Adopted"):child.foster?.includes(parent)?"Foster":""
-      if (role) row.querySelector("small").prepend(role+" · ")
+  const group=item=>item.path.startsWith("SOUR")?"Sources":item.path.includes("NOTE")?"Notes":"Overview"
+  const typeNames={BIRTH:"Birth name",MARRIED:"Married name",AKA:"Also known as",ADOPTED:"Adopted name",IMMIGRANT:"Immigrant name",RELIGIOUS:"Religious name"}
+  const roleLabel=role=>({WITN:"Witness",GODP:"Godparent",FRIEND:"Friend",OFFICIATOR:"Officiant",CLERGY:"Clergy",FATH:"Father",MOTH:"Mother",HUSB:"Husband",WIFE:"Wife",BOTH:"Both parents"})[role]||role
+  function timeline(list) {
+    for(const e of list) {
+      const row=element("div","milestone")
+      row.append(element("strong","",e.label))
+      if(editable && (access.admin || !shared(e))) {
+        const pencil=element("button","edit-event","Edit")
+        pencil.setAttribute("aria-label",`Edit ${e.label}${e.date ? ", "+e.date : ""}`)
+        pencil.onclick=()=>editPerson(e.tag==="BIRT" ? {focus:"birth"} : e.tag==="DEAT" ? {focus:"death"} : {pane:"Timeline",event:e})
+        row.append(pencil)
+      }
+      if(e.date) row.append(element("small","",e.date))
+      if(e.value && e.value!=="Y") row.append(element("div","field-text",e.value))
+      for(const id of e.partners||[]) {
+        const link=element("button","partner",people[id].name)
+        link.onclick=()=>focusPerson(id)
+        row.append(link)
+      }
+      for(const a of e.witnesses||[]) {
+        const link=element("button","partner",roleLabel(a.role)+" · "+people[a.person].name)
+        link.onclick=()=>focusPerson(a.person)
+        row.append(link)
+      }
+      if(e.place) row.append(element("div","",e.place))
+      for(const item of e.fields||[]) row.append(element("small","field-text",`${item.label}: ${item.path==="FAMC.ADOP"?roleLabel(item.value):item.value}`))
+      const coord=(axis,positive,negative,max)=>{
+        const raw=e.fields?.find(f=>f.path===`PLAC.MAP.${axis}`)?.value
+        if(!raw || !/^[NSEW+-]?\s*\d+(?:\.\d+)?$/.test(raw)) return
+        const value=Number(raw.replace(positive,"").replace(negative,"-").replace(/\s/g,""))
+        if(Math.abs(value)<=max) return value
+      }
+      const lat=coord("LATI","N","S",90), lon=coord("LONG","E","W",180)
+      if(lat!==undefined && lon!==undefined) {
+        const link=element("a","map-link","View on OpenStreetMap ↗")
+        link.href=`https://www.openstreetmap.org/?mlat=${lat}&mlon=${lon}#map=13/${lat}/${lon}`
+        link.target="_blank"
+        link.rel="noreferrer noopener"
+        row.append(link)
+      }
+      if(!row.querySelector(":scope>:not(strong,.edit-event)")) row.append(element("small","","Date unknown"))
       profile.append(row)
     }
+  }
+  if(section==="Overview") {
+    profile.append(accessBar(p))
+    const about=p.fields?.find(f=>group(f)==="Notes")
+    if(about) { title("About"); profile.append(element("p","field-text",about.value)) }
+    title("Names")
+    for(const [i,name] of (p.names||[]).entries()) {
+      const type=name.parts.find(f=>f.path==="TYPE")?.value
+      field(typeNames[type] || type || (i?"Other name":"Recorded name"),name.text)
+      for(const f of name.parts) if(f.path!=="TYPE" && group(f)==="Overview") field(f.label,f.value)
+    }
+    if(!p.names?.length) field("Display name",p.name)
+    if(p.aliases?.length && !p.names?.length) field("Also known as",p.aliases.join(" · "))
+    title("Personal details")
+    field("Sex",({F:"Female",M:"Male",X:"Other",U:"Unknown"})[p.sex] || p.sex)
+    for(const f of p.fields||[]) if(group(f)==="Overview") field(f.label,f.value)
+    for(const e of events) if(e.value && e.value!=="Y") field(e.label,e.value)
+    title("Life events")
+    timeline(events.filter(e=>e.tag==="BIRT" || e.tag==="DEAT" || e.date))
+    if(access.admin) relativeButtons()
+  } else if(section==="Timeline") {
+    title("Life events")
+    if(editable) tool("+ Add event or fact",{pane:"Timeline",create:"event"})
+    timeline(events)
+  } else if(section==="Family") {
+    if(access.admin) relativeButtons()
+    const siblings=new Set(p.siblings||[])
+    for(const parent of p.parents) for(const id of people[parent].children) if(id!==current) siblings.add(id)
+    for(const [label,ids] of [["Parents",p.parents],["Partners",p.partners||[]],["Siblings",[...siblings]],["Children",p.children]]) {
+      title(`${label} · ${ids.length}`)
+      if(!ids.length) profile.append(element("small","","None recorded"))
+      for(const id of ids) {
+        const row=button(id)
+        if(label==="Parents" || label==="Children") {
+          const [child,parent]=label==="Parents"?[p,id]:[people[id],current]
+          const role=child.adoptive?.includes(parent)?(label==="Parents"?"Adoptive":"Adopted"):child.foster?.includes(parent)?"Foster":""
+          const recorded=child.parent_links?.find(link=>link.person===parent)
+          const status=({CHALLENGED:"Challenged",DISPROVEN:"Disproven",PROVEN:"Proven"})[recorded?.status]
+          const relationship=[role || (recorded?.pedigree==="BIRTH"?"Birth":""),status].filter(Boolean)
+          if(relationship.length) row.querySelector("small").prepend(relationship.join(" · ")+" · ")
+        }
+        profile.append(row)
+      }
+    }
+    for(const a of p.associations||[]) {
+      title([a.context,roleLabel(a.role)].filter(Boolean).join(" · "))
+      profile.append(button(a.person))
+    }
+  } else if(section==="Media") {
+    mediaPanel(profile,p,()=>$("folder").click(),access.attach && p.editable ? attachButton(p) : null)
+    if(!p.media.length) profile.append(element("p","","No media attached."))
+  } else {
+    if(editable && access.admin) tool(section==="Notes" ? "+ Add note" : "+ Add source",{pane:"Notes & sources",create:section==="Notes" ? "note" : "source"})
+    let count=0
+    for(const item of [{label:"Person",fields:p.fields},...(p.names||[]).map(n=>({label:n.text,fields:n.parts})),...events]) {
+      const fields=item.fields?.filter(f=>group(f)===section)
+      if(!fields?.length) continue
+      count++
+      title([item.label,item.date].filter(Boolean).join(" · "))
+      for(const f of fields) field(f.label,f.value)
+    }
+    if(!count) profile.append(element("p","",`No ${section.toLowerCase()} available.`))
+  }
+  for(const name of sections) {
+    const tab=element("button","",name)
+    tab.setAttribute("aria-pressed",String(section===name))
+    tab.onclick=()=>{
+      showProfile(name)
+      profile.querySelector('[aria-pressed="true"]')?.focus({preventScroll:true})
+    }
+    tabs.append(tab)
   }
   profile.scrollTop = 0
 }
@@ -344,9 +487,9 @@ let scene, extent, mini, frame, startId
 const pointers = new Map()
 let gesture, suppressClick = false
 
-let fan=null, treeCamera
+let filterMode="all", fan=null, treeCamera
 function drawFan(root) {
-  fan=familyFan(people,root)
+  fan=familyFan(people,root,{members:filterMode==="list"?members:null,birthOnly:filterMode==="bloodline"})
   graph.replaceChildren()
   cards.clear()
   const svg=document.createElementNS("http://www.w3.org/2000/svg","svg")
@@ -402,33 +545,186 @@ function drawFan(root) {
     graph.append(label)
   }
   if(fan.length===1) {
-    const empty=element("div","fan-empty","No recorded parents or children")
+    const empty=element("div","fan-empty",filterMode==="all"?"No recorded parents or children":"No parents or children match this filter")
     graph.append(empty)
   }
   fit()
 }
-function switchView(active) {
-  if(!scene || active===Boolean(fan)) return
-  if(line) toggleLine()
-  document.body.classList.toggle("fan",active)
-  $("treeView").setAttribute("aria-pressed",String(!active))
-  $("fanView").setAttribute("aria-pressed",String(active))
-  document.querySelector(".hint").textContent=active?"Double-click a relative to recenter":"Drag canvas or cards · Scroll to zoom"
-  if(active) {
-    setDetails(true)
-    treeCamera={x,y,scale,current}
-    drawFan(current)
-  } else {
-    fan=null
-    graph.replaceChildren()
-    if(!scene.nodes.has(current)) build(current)
-    if(current===treeCamera.current) ({x,y,scale}=treeCamera)
+const listDialog=$("peopleList")
+let lists=new PeopleLists(), members=new Set()
+function listKey() {
+  return "branchfolk:list:"+JSON.stringify([access.actor,access.id])
+}
+function loadList() {
+  let saved
+  try { saved=JSON.parse(localStorage.getItem(listKey())) } catch {}
+  lists=new PeopleLists(saved)
+  members=lists.members(people)
+  listDialog.close()
+  listCount()
+}
+function listCount() {
+  const label="List: "+lists.active.name+" ("+members.size+")"
+  $("listView").replaceChildren(element("span","",label))
+  $("listView").title="Filter by "+label
+  $("listCount").textContent=members.size+" selected"
+  $("listApply").disabled=!members.size
+  if($("profileMembership")) $("profileMembership").textContent=memberAction()
+}
+function memberAction() {
+  return (members.has(current) ? "Remove from " : "Add to ")+lists.active.name
+}
+function saveLists() {
+  try {
+    localStorage.setItem(listKey(),JSON.stringify(lists))
+  } catch { notice("List changes are available for this session only.") }
+  listCount()
+  if(filterMode==="list") {
+    if(members.size) showList()
+    else setFilter("all")
+  }
+}
+function changeMember(i,checked) {
+  lists.setMember(people[i],checked)
+  if(checked) members.add(i)
+  else members.delete(i)
+  saveLists()
+}
+function refreshLists() {
+  $("listSelect").replaceChildren(...lists.items.map((item,i)=>new Option(item.name,String(i))))
+  $("listSelect").selectedIndex=lists.selected
+  $("listForm").hidden=true
+  $("listSearch").value=""
+  $("membersOnly").checked=false
+  listResults()
+}
+$("listSelect").onchange=()=>{
+  lists.selected=$("listSelect").selectedIndex
+  members=lists.members(people)
+  saveLists()
+  refreshLists()
+}
+function editList(rename) {
+  $("listForm").hidden=false
+  $("listError").textContent=""
+  $("listSave").textContent=rename ? "Rename" : "Create"
+  $("listName").value=rename ? lists.active.name : ""
+  $("listName").focus()
+  $("listName").select()
+  $("listForm").onsubmit=e=>{
+    e.preventDefault()
+    const error=lists.nameList($("listName").value,rename)
+    if(error) {
+      $("listError").textContent=error
+      return
+    }
+    members=lists.members(people)
+    saveLists()
+    refreshLists()
+    $("listSearch").focus()
+  }
+}
+$("listNew").onclick=()=>editList(false)
+$("listRename").onclick=()=>editList(true)
+$("listCancel").onclick=()=>{ $("listForm").hidden=true }
+function listResults() {
+  const results=$("listResults"), only=$("membersOnly").checked
+  let ids=findPeople(people,$("listSearch").value)
+  if(only) ids=ids.filter(i=>members.has(i))
+  else if(!$("listSearch").value.trim()) {
+    ids=[...new Set([current,...members,...ids])]
+  }
+  results.replaceChildren()
+  results.scrollTop=0
+  if(!ids.length) results.textContent=only && !members.size ? "Uncheck “On this list only” to add people." : "No matching people"
+  const more=element("button","","Show more")
+  let offset=0
+  function page() {
+    more.remove()
+    for(const i of ids.slice(offset,offset+50)) {
+      const p=people[i], row=element("label"), check=element("input"), copy=element("span","copy")
+      check.type="checkbox"
+      check.checked=members.has(i)
+      check.onchange=()=>{
+        changeMember(i,check.checked)
+        if(only) listResults()
+      }
+      copy.append(element("strong","",p.name),element("small","",[p.birth,p.id].filter(Boolean).join(" · ")))
+      row.append(check,copy)
+      results.append(row)
+    }
+    offset+=50
+    if(offset<ids.length) results.append(more)
+  }
+  more.onclick=page
+  page()
+}
+$("listView").onclick=()=>members.size ? setFilter("list") : $("chooseList").click()
+$("chooseList").onclick=()=>{
+  if(!scene) return
+  refreshLists()
+  listDialog.showModal()
+}
+$("listSearch").oninput=listResults
+$("membersOnly").onchange=listResults
+$("listClose").onclick=()=>listDialog.close()
+$("listApply").onclick=()=>{
+  listDialog.close()
+  setFilter("list")
+}
+function showList() {
+  if(!members.has(current)) {
+    current=members.values().next().value
+    if(line) line=directLine(people,current,line.kind)
+    showProfile()
+  }
+  if(fan) return drawFan(current)
+  swapScene(listLayout(people,members))
+  updateLineControls()
+  fit()
+}
+
+function showBloodline() {
+  swapScene(bloodline(people,current))
+  updateLineControls()
+  fit(true)
+}
+
+function setFilter(filter) {
+  switchView(!!fan,filter)
+}
+function switchView(useFan,filter=filterMode) {
+  if(!scene || (useFan===!!fan && filter===filterMode)) return
+  if(original) toggleOthers()
+  if(!fan && filterMode==="all") treeCamera={x,y,scale,current,scene}
+  filterMode=filter
+  fan=useFan?[]:null
+  $("treeView").setAttribute("aria-pressed",String(!useFan))
+  $("fanView").setAttribute("aria-pressed",String(useFan))
+  $("allView").setAttribute("aria-pressed",String(filterMode==="all"))
+  $("bloodlineView").setAttribute("aria-pressed",String(filterMode==="bloodline"))
+  $("listView").setAttribute("aria-pressed",String(filterMode==="list"))
+  document.body.classList.toggle("fan",useFan)
+  document.querySelector(".hint").textContent=useFan?"Double-click a relative to recenter":
+    filterMode==="bloodline"?"Select a person to see their ancestors and descendants":"Drag canvas or cards · Scroll to zoom"
+  if(useFan) setDetails(true)
+  if(filterMode==="list") showList()
+  else if(useFan) drawFan(current)
+  else if(filterMode==="bloodline") showBloodline()
+  else {
+    if(treeCamera.scene?.nodes.has(current)) swapScene(treeCamera.scene)
+    else build(current)
+    if(treeCamera.scene && current===treeCamera.current) ({x,y,scale}=treeCamera)
     else center()
+    treeCamera=null
     schedule()
   }
+  updateLineControls()
 }
 $("treeView").onclick=()=>switchView(false)
 $("fanView").onclick=()=>switchView(true)
+$("allView").onclick=()=>setFilter("all")
+$("bloodlineView").onclick=()=>setFilter("bloodline")
 
 function build(start) {
   startId = origins.get(start) ?? start
@@ -500,7 +796,11 @@ function render() {
       const offset=Number(label.dataset.offset)
       label.style.transform=`translateY(${offset+Math.sign(offset)*22/scale}px) scale(${1/scale}) translate(-50%,-50%)`
     }
-    for(const g of graph.querySelectorAll("g")) g.classList.toggle("selected",+g.dataset.id===current && current!==fan[0].id)
+    for(const g of graph.querySelectorAll("g")) {
+      const id=+g.dataset.id, traced=line?.scene.nodes.has(id)
+      g.classList.toggle("selected",id===current && current!==fan[0].id)
+      for(const kind of ["maternal","paternal"]) g.classList.toggle(kind,!!traced && line.kind===kind)
+    }
     return
   }
   const left = -x/scale - 70, top = -y/scale - 70
@@ -523,6 +823,19 @@ function render() {
     ctx.lineTo(tip.x,tip.y-2)
     ctx.lineTo(tip.x+d*.65,tip.y-d-2)
     ctx.stroke()
+  }
+  if(filterMode!=="bloodline") for(const n of scene.nodes.values()) {
+    const p=people[n.id]
+    for(const id of [...p.partners||[],...p.siblings||[]]) {
+      const other=scene.nodes.get(id)
+      if (!other || id<=n.id) continue
+      ctx.strokeStyle=[id,n.id].includes(current)?"#29745e":"#829f93"
+      ctx.lineWidth=2
+      ctx.beginPath()
+      ctx.moveTo(n.x+W/2,n.y+H/2)
+      ctx.lineTo(other.x+W/2,other.y+H/2)
+      ctx.stroke()
+    }
   }
   for(const e of scene.edges) {
     const child=e.from.id,parent=e.to.id
@@ -600,6 +913,8 @@ $("minus").onclick = () => zoom(.8)
 $("center").onclick = () => center()
 $("arrange").onclick = () => {
   if (!scene) return
+  if (filterMode==="list") return showList()
+  if (filterMode==="bloodline") return showBloodline()
   if (original) return renderLine()
   for (const id of scene.nodes.keys()) offsets.delete(id)
   build(startId)
@@ -610,7 +925,7 @@ $("fullscreen").onclick = () => {
   setDetails(document.body.classList.contains("wide"))
 }
 document.addEventListener("keydown", e => {
-  if (e.key === "Escape" && !$("accountDialog").open && !document.querySelector(".photo-view[open]") && !command.open && !command.contains(e.target)) setDetails(false)
+  if (e.key === "Escape" && !listDialog.open && !editorOpen() && !$("accountDialog").open && !document.querySelector(".photo-view[open]") && !command.open && !command.contains(e.target)) setDetails(false)
 })
 let lastWidth = canvas.clientWidth, lastHeight = canvas.clientHeight
 function resizeCanvas() {
@@ -686,10 +1001,10 @@ canvas.onpointermove = e => {
   suppressClick = true
   const n = gesture.node
   if (n) {
-    const offset = (!original && offsets.get(n.id)) || {x:0,y:0}
+    const offset = (filterMode==="all" && !original && offsets.get(n.id)) || {x:0,y:0}
     offset.x += dx/scale
     offset.y += dy/scale
-    if (!original) offsets.set(n.id,offset)
+    if (filterMode==="all" && !original) offsets.set(n.id,offset)
     n.x += dx/scale
     n.y += dy/scale
     n.moved=true
@@ -716,9 +1031,11 @@ canvas.addEventListener("click", e => {
 
 function focusPerson(i, remember = true, move = true) {
   if (!people[i]) return
+  if(filterMode==="list" && !members.has(i)) setFilter("all")
   if(fan) {
     if(move && remember && i!==fan[0].id) trail.push(fan[0].id)
     current=i
+    if(line) line=directLine(people,i,line.kind)
     $("back").disabled=!trail.length
     if(command.open) command.close()
     showProfile()
@@ -730,11 +1047,17 @@ function focusPerson(i, remember = true, move = true) {
   current = i
   $("back").disabled = !trail.length
   if (command.open) command.close()
-  if (line && origins.get(i)===startId) return renderLine(move)
+  if (line && filterMode==="bloodline") {
+    line=directLine(people,i,line.kind)
+    showProfile()
+    return showBloodline()
+  }
+  if (line && (filterMode==="list" || origins.get(i)===startId)) return renderLine(move)
   if (line) clearLine()
   showProfile()
   const opening = document.body.classList.contains("wide") && (remember || move)
   setDetails(remember || move)
+  if (filterMode==="bloodline") return showBloodline()
   if (!scene?.nodes.has(i)) {
     build(i)
     if (move) center()
@@ -805,7 +1128,7 @@ command.addEventListener("click", e => {
   }
 })
 document.addEventListener("keydown", e => {
-  if ($("accountDialog").open || e.isComposing || document.querySelector(".photo-view[open]")) return
+  if (listDialog.open || $("accountDialog").open || editorOpen() || e.isComposing || document.querySelector(".photo-view[open]")) return
   if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && e.key.toLowerCase() === "k") {
     e.preventDefault()
     if (!e.repeat) openCommand()
@@ -849,9 +1172,11 @@ async function load(file, id) {
     const {tree, example, ...snapshot} = await response.json()
     document.body.classList.remove("no-tree")
     access = {...snapshot, actor:tree.actor, admin:tree.admin, attach:tree.attach}
+    $("addPerson").hidden=!access.admin
     setMedia(tree, example, snapshot.id)
-    if(fan) switchView(false)
+    if(fan || filterMode!=="all") switchView(false,"all")
     people = tree.people
+    loadList()
     configureAccount(access, people, tree.families)
     trail.length = 0
     clearLine()
@@ -877,7 +1202,7 @@ $("folder").onchange = e => {
     linkFolder(e.target.files)
     for (const card of cards.values()) card.remove()
     cards.clear()
-    showProfile()
+    showProfile("Media")
     schedule()
   }
   e.target.value = ""

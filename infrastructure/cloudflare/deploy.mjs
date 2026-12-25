@@ -49,6 +49,8 @@ if (!args.includes("--dry-run")) {
     }
   }
   const current=query(["workers","secrets","list","--worker",name],10007)
+  if (process.env.GITHUB_ACTIONS && !current?.some(s=>s.name==="SETUP_CODE"))
+    throw Error("Run the first deploy locally to keep the administrator setup code on your Mac.")
   const database = name+"-db"
   const found = query(["d1","list","--name",database]).find(db=>db.name===database)
   if (!found && current) throw Error("Existing Worker has no matching D1 database. Check storage before deploying.")

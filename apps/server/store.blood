@@ -31,9 +31,13 @@ priv struct Snapshot {
 
 @derive(std.Json)
 priv struct ProfileEdit {
+    snapshot: bool = false
     revision: u64
     id: str
-    details: shared.Details
+    // Absent when only relationships or shared events changed.
+    details: Option<shared.Details> = .None
+    links: Vec<shared.Relation> = []
+    couples: Vec<shared.CoupleEvent> = []
 }
 
 @derive(std.Json)
@@ -133,6 +137,22 @@ priv fn import_tree(user: User, source: [u8], title: str, example: bool) -> http
     snapshot(id,user,shared.Policy { role: "owner" })?
 }
 
+// Relationships reach other people and can widen branch-based sharing, so
+// they need full access even when this person is inside an edit scope.
+priv fn edit_relations(id: str, user: User, policy: shared.Policy, input: ProfileEdit) -> http.Response needs { database.Native, std.sys.Random, std.sys.Clock } fails { std.sys.IoError } {
+    if !shared.full_access(policy) { return http.Response.text(403,"Only tree owners and admins can change relationships.") }
+    if input.links.len() + input.couples.len() > 200 { return http.Response.text(422,"Save fewer relationship changes at once.") }
+    if input.revision != database.info(id)?.revision { return http.Response.text(409,"Tree changed. Reload before editing again.") }
+    let tree = database.load(id,false)?
+    for i in 0..tree.people.len() {
+        if tree.people[i].uid != input.id { continue }
+        let error = database.relate(id,mut tree,i,input.links,input.couples,user.id)?
+        if !error.is_empty() { return http.Response.text(422,error) }
+        return http.Response.no_content()
+    }
+    http.Response.status(404)
+}
+
 priv fn edit_person(id: str, user: User, policy: shared.Policy, input: Edit) -> http.Response needs { database.Native, std.sys.Random, std.sys.Clock } fails { std.sys.IoError } {
     let tree = database.load(id,false)?
     let allowed = shared.full_access(policy)
@@ -145,7 +165,9 @@ priv fn edit_person(id: str, user: User, policy: shared.Policy, input: Edit) -> 
         if input.revision != revision { return http.Response.text(409,"Tree changed. Reload before editing again.") }
         tree.people[i].editable = true
         if input.details is .Some(d) {
-            let error = shared.update_details(mut tree,i,d)
+            let submitted = d.clone()
+            if !allowed && !shared.merge_scoped(mut submitted,tree.people[i]) { return http.Response.text(403,"This change requires full tree access.") }
+            let error = shared.update_details(mut tree,i,submitted)
             if !error.is_empty() { return http.Response.text(422,move error) }
         } else if !shared.rename(mut tree,i,input.name) { return http.Response.text(422,"Enter a name up to 200 bytes.") }
         if policy.role == "contributor" {
@@ -154,6 +176,7 @@ priv fn edit_person(id: str, user: User, policy: shared.Policy, input: Edit) -> 
             return http.Response.text(202,"Submitted for review.")
         }
         let change = database.record(id,mut tree.people[i],user.id,revision,false,input.details.is_some())?
+        if !allowed { change.details = input.details.clone() }
         return http.Response.json(200,change)
     }
     http.Response.status(403)

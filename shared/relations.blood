@@ -1,0 +1,240 @@
+namespace shared
+
+// Relationship changes requested from one person's profile. "relation" says
+// what the other person is to them. People are addressed by stable UID.
+@derive(std.Json)
+pub struct Relation {
+    pub other: str
+    pub relation: str
+    pub pedigree: str = ""
+    pub remove: bool = false
+}
+
+// An event shared by a couple has one copy per partner. "index" points at the
+// person's current events; without it, a new event is recorded for both.
+@derive(std.Json)
+pub struct CoupleEvent {
+    pub index: Option<u64> = .None
+    pub partner: str = ""
+    pub remove: bool = false
+    pub event: LifeEvent = LifeEvent {}
+}
+
+priv fn drop_id(mut ids: Vec<u64>, id: u64) {
+    ids = ids.filter { x => x != id }
+}
+
+priv fn known_pedigree(kind: str) -> bool {
+    kind.is_empty() || kind == "BIRTH" || kind == "ADOPTED" || kind == "FOSTER"
+}
+
+// Walk up from the proposed parent. Finding the child there means a loop.
+priv fn descends_from(tree: Tree, person: u64, ancestor: u64) -> bool {
+    let seen = Vec.filled(tree.people.len(),false)
+    let queue: Vec<u64> = [person]
+    let n: u64 = 0
+    while n < queue.len() {
+        let i = queue[n]
+        n += 1
+        if i == ancestor { return true }
+        if seen[i] { continue }
+        seen[i] = true
+        for parent in tree.people[i].parents { queue.push(parent) }
+    }
+    false
+}
+
+// An unspecified type records only the link. It never claims a birth parent.
+priv fn set_parent(mut tree: Tree, child: u64, parent: u64, pedigree: str) -> str {
+    if !known_pedigree(pedigree) { return "Choose birth, adoptive or foster." }
+    if !tree.people[child].parents.contains(parent) {
+        if descends_from(tree,parent,child) { return "A person cannot be their own ancestor." }
+        if tree.people[child].parents.len() >= 16 { return "Too many parents for one person." }
+        tree.people[child].parents.push(parent)
+    }
+    unique(mut tree.people[parent].children,child)
+    let role = match tree.people[parent].sex { "F" => "WIFE", "M" => "HUSB", _ => "FAMS" }
+    let found = false
+    for link in mut tree.people[child].parent_links {
+        if link.person == parent { link.pedigree = pedigree.clone(); link.adopter = ""; found = true }
+    }
+    if !found && !pedigree.is_empty() {
+        tree.people[child].parent_links.push(Kinship { person: parent, role: move role, pedigree: pedigree.clone() })
+    }
+    drop_id(mut tree.people[child].adoptive,parent)
+    drop_id(mut tree.people[child].foster,parent)
+    if pedigree == "ADOPTED" { tree.people[child].adoptive.push(parent) }
+    if pedigree == "FOSTER" { tree.people[child].foster.push(parent) }
+    ""
+}
+
+priv fn remove_parent(mut tree: Tree, child: u64, parent: u64) {
+    drop_id(mut tree.people[child].parents,parent)
+    drop_id(mut tree.people[parent].children,child)
+    drop_id(mut tree.people[child].adoptive,parent)
+    drop_id(mut tree.people[child].foster,parent)
+    drop_id(mut tree.people[child].maternal,parent)
+    drop_id(mut tree.people[child].paternal,parent)
+    tree.people[child].parent_links = tree.people[child].parent_links.filter { link => link.person != parent }
+}
+
+priv fn person_index(tree: Tree, uid: str) -> Option<u64> {
+    if uid.is_empty() { return .None }
+    for i in 0..tree.people.len() { if tree.people[i].uid == uid { return .Some(i) } }
+    .None
+}
+
+pub fn relate(mut tree: Tree, index: u64, r: Relation, mut touched: Vec<u64>) -> str {
+    let .Some(other) = person_index(tree,r.other) else { return "Select an existing relative." }
+    if other == index { return "Choose a different person." }
+    unique(mut touched,other)
+    match r.relation {
+        "parent" => {
+            if r.remove { remove_parent(mut tree,index,other); return "" }
+            set_parent(mut tree,index,other,r.pedigree)
+        }
+        "child" => {
+            if r.remove { remove_parent(mut tree,other,index); return "" }
+            set_parent(mut tree,other,index,r.pedigree)
+        }
+        "partner" => {
+            if r.remove {
+                for e in tree.people[index].events {
+                    if e.partners.contains(other) { return "Remove the events shared with ${tree.people[other].name} first." }
+                }
+                drop_id(mut tree.people[index].partners,other)
+                drop_id(mut tree.people[other].partners,index)
+            } else {
+                unique(mut tree.people[index].partners,other)
+                unique(mut tree.people[other].partners,index)
+            }
+            ""
+        }
+        "sibling" => {
+            if r.remove {
+                drop_id(mut tree.people[index].siblings,other)
+                drop_id(mut tree.people[other].siblings,index)
+            } else {
+                unique(mut tree.people[index].siblings,other)
+                unique(mut tree.people[other].siblings,index)
+            }
+            ""
+        }
+        _ => "Unknown relationship."
+    }
+}
+
+// Copies differ only in whom they list as partners.
+priv fn event_identity(e: LifeEvent) -> str {
+    let plain = e.clone()
+    plain.partners = []
+    plain.witness_key = ""
+    std.json.encode(plain)
+}
+
+priv fn replace_copy(mut p: Person, identity: str, partner: Option<u64>, next: Option<LifeEvent>) -> bool {
+    let events: Vec<LifeEvent> = []
+    let found = false
+    for e in p.events {
+        let related = if partner is .Some(id) { e.partners.contains(id) } else { true }
+        if found || editable_event(e) || !related || event_identity(e) != identity { events.push(e.clone()); continue }
+        found = true
+        if next is .Some(value) {
+            let copy = value.clone()
+            copy.partners = e.partners.clone()
+            copy.witnesses = e.witnesses.clone()
+            events.push(move copy)
+        }
+    }
+    p.events = move events
+    sort_events(mut p.events)
+    found
+}
+
+// "before" is the event list the client saw, so several changes in one save
+// keep meaning the same rows after earlier ones are sorted or removed.
+pub fn change_couple_event(mut tree: Tree, index: u64, before: Vec<LifeEvent>, c: CoupleEvent, mut touched: Vec<u64>) -> str {
+    let event = c.event.clone()
+    if !c.remove {
+        if std.json.encode(event).len() > 524288 { return "Event details must fit in 512 KiB." }
+        if !clean_event(mut event) { return "Check the event type, date, place and description." }
+        event.linked = true
+        event.witness_key = ""
+        event.partners = []
+        event.witnesses = []
+    }
+    if c.index is .Some(row) {
+        if row >= before.len() || editable_event(before[row]) { return "Unknown shared event." }
+        let identity = event_identity(before[row])
+        let next: Option<LifeEvent> = if c.remove { .None } else { .Some(move event) }
+        if !replace_copy(mut tree.people[index],identity,.None,next) { return "Unknown shared event." }
+        for partner in before[row].partners {
+            let _ = replace_copy(mut tree.people[partner],identity,.Some(index),next)
+            unique(mut touched,partner)
+        }
+        return ""
+    }
+    if c.remove { return "Unknown shared event." }
+    let .Some(partner) = person_index(tree,c.partner) else { return "Choose the other partner." }
+    if partner == index { return "Choose a different person." }
+    let copy = event.clone()
+    event.partners = [partner]
+    copy.partners = [index]
+    tree.people[index].events.push(move event)
+    tree.people[partner].events.push(move copy)
+    sort_events(mut tree.people[index].events)
+    sort_events(mut tree.people[partner].events)
+    unique(mut tree.people[index].partners,partner)
+    unique(mut tree.people[partner].partners,index)
+    unique(mut touched,partner)
+    ""
+}
+
+priv fn moved(ids: Vec<u64>, positions: Vec<u64>) -> Vec<u64> {
+    let result: Vec<u64> = []
+    for id in ids { result.push(positions[id]) }
+    result
+}
+
+// Bring a linked local import up to date with relationships changed on the
+// server. Both trees must be complete; returns the people that changed.
+pub fn copy_relations(mut local: Tree, remote: Tree) -> Vec<u64> {
+    let index: Map<str,u64> = Map.new()
+    for i in 0..local.people.len() { index.insert(local.people[i].id.clone(),i) }
+    let positions: Vec<u64> = []
+    for p in remote.people {
+        let .Some(i) = index.lookup(p.id) else { return [] }
+        positions.push(i)
+    }
+    let changed: Vec<u64> = []
+    for j in 0..remote.people.len() {
+        let source = remote.people[j]
+        let i = positions[j]
+        let p = local.people[i].clone()
+        p.parents = moved(source.parents,positions)
+        p.children = moved(source.children,positions)
+        p.partners = moved(source.partners,positions)
+        p.siblings = moved(source.siblings,positions)
+        p.adoptive = moved(source.adoptive,positions)
+        p.foster = moved(source.foster,positions)
+        p.maternal = moved(source.maternal,positions)
+        p.paternal = moved(source.paternal,positions)
+        p.parent_links = source.parent_links.clone()
+        for link in mut p.parent_links { link.person = positions[link.person] }
+        let events = p.events.filter { e => editable_event(e) }
+        for e in source.events {
+            if editable_event(e) { continue }
+            let copy = e.clone()
+            copy.partners = moved(e.partners,positions)
+            for w in mut copy.witnesses { w.person = positions[w.person] }
+            events.push(move copy)
+        }
+        sort_events(mut events)
+        p.events = move events
+        if std.json.encode(p) != std.json.encode(local.people[i]) {
+            local.people[i] = move p
+            changed.push(i)
+        }
+    }
+    changed
+}

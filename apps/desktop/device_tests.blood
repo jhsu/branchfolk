@@ -1,5 +1,14 @@
 namespace desktop
 
+test "desktop links to production by default and accepts development overrides" {
+    assert configured_connection(.None).server == "https://branchfolk.com"
+    let dev = configured_connection(.Some("http://localhost:3070"))
+    assert dev.server == "http://127.0.0.1:3070" && valid_origin(dev.server)
+    assert configured_connection(.Some("http://127.0.0.1:4000")).server == "http://127.0.0.1:4000"
+    assert configured_connection(.Some("https://staging.branchfolk.com")).server == "https://staging.branchfolk.com"
+    assert !valid_origin(configured_connection(.Some("http://localhost.example.org:3070")).server)
+}
+
 test "pending browser approval keeps checking until the username arrives" {
     provide { Device, std.sys.Clock.Fixed } {
         let c = Connection { attempt: 2, verifier: "test", notice: "Confirm in browser", deadline: 1 }

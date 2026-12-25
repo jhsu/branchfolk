@@ -15,6 +15,21 @@ priv fn project_point(p: ui.canvas.Pt, cam: Camera, size: ui.Size) -> ui.canvas.
 priv fn connections(s: State, cam: Camera, size: ui.Size, mut v: ui.View<Msg>) {
     let edges: Vec<Edge> = []
     let highlights: Vec<Edge> = []
+    for i in s.graph.ids {
+        if s.graph.bloodline { break }
+        let a = s.graph.nodes[i]
+        for peers in [s.tree.people[i].partners.clone(),s.tree.people[i].siblings.clone()] {
+            for j in peers {
+                let b = s.graph.nodes[j]
+                if j <= i || !b.placed { continue }
+                edges.push(Edge {
+                    a: project_point(ui.canvas.Pt.new(a.x,a.y),cam,size)
+                    b: project_point(ui.canvas.Pt.new(b.x,b.y),cam,size)
+                    highlighted: false, active: i == s.focus || j == s.focus
+                })
+            }
+        }
+    }
     for path in s.graph.paths {
         let id = path.child
         let parent = path.parent

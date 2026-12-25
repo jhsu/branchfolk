@@ -58,3 +58,29 @@ test "lineage migration reconstructs links from original bytes without replacing
         assert info(id)?.revision == 1
     }
 }
+
+test "profile reindex preserves original bytes, manual edits, permissions and pending operations" {
+    provide { std.sys.Host, Native } {
+        let temp = std.r#test.TempDir.with_prefix("profile-import")?
+        defer temp.close_quiet()
+        begin(temp.path())?
+        defer Native.close()
+        migrate("desktop")?
+        let source = "0 HEAD\n1 GEDC\n2 VERS 7.0\n0 @a@ INDI\n1 NAME Ada /Walsh/\n1 OCCU Teacher\n1 _VENDOR retained\n0 @f@ FAM\n1 WIFE @a@\n0 TRLR"
+        let tree = shared.import_bytes(source)
+        let id = create("local","digest","title",false,mut tree)?
+        preserve(id,source)?
+        tree.people[0].name = "Edited"
+        let op = record(id,mut tree.people[0],"local",0,true,true)?
+        exec("UPDATE people SET record=json_remove(record,'$.events','$.names','$.birth_fields','$.associations','$.fields')",[])?
+        exec("UPDATE trees SET metadata=json_remove(metadata,'$.profile_schema','$.families[0].links')",[])?
+        exec("PRAGMA user_version=4",[])?
+        migrate("desktop")?
+        let updated = load(id,false)?
+        assert updated.people[0].events[0].value == "Teacher"
+        assert updated.people[0].name == "Edited" && updated.people[0].names[0].text == "Ada Walsh"
+        assert updated.families[0].uid == tree.families[0].uid
+        assert one("SELECT operation FROM pending",[])? == op.operation
+        assert (std.text.from_utf8(original_bytes(id)?) ?? "") == source
+    }
+}

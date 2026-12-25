@@ -1,10 +1,16 @@
-#!/bin/sh
-set -eu
+#!/bin/bash
+set -euo pipefail
 cd "$(dirname "$0")/../.."
-contents="dist/Branchfolk.app/Contents"
-mkdir -p "$contents/MacOS" "$contents/Resources"
-install -m 644 branding/family-blood.icns "$contents/Resources/Branchfolk.icns"
+app=${1:-dist/Branchfolk.app}
+binary=${2:-dist/branchfolk}
+contents="$app/Contents"
+resources="$contents/Resources"
+mkdir -p "$contents/MacOS" "$resources/branding" "$resources/apps/web/media"
+install -m 644 branding/family-blood.icns "$resources/Branchfolk.icns"
+install -m 644 branding/family-blood-192.png "$resources/branding/"
+install -m 644 apps/web/example.ged "$resources/apps/web/"
+install -m 644 apps/web/media/{clara.jpg,james.jpg,piano.wav,reunion.txt} "$resources/apps/web/media/"
 install -m 644 apps/desktop/Info.plist "$contents/Info.plist"
-install -m 755 apps/desktop/launcher.sh "$contents/MacOS/Branchfolk"
+install -m 755 "$binary" "$contents/MacOS/Branchfolk"
 plutil -lint "$contents/Info.plist"
-touch "dist/Branchfolk.app"
+codesign --force --sign - "$app"

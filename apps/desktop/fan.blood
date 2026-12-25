@@ -9,7 +9,7 @@ priv struct Sector {
     branch: u64
 }
 
-priv fn fan_branch(tree: shared.Tree, mut sectors: Vec<Sector>, move part: Sector, mut path: Vec<u64>) {
+priv fn fan_branch(tree: shared.Tree, graph: Graph, mut sectors: Vec<Sector>, move part: Sector, mut path: Vec<u64>) {
     let id = part.id
     let depth = part.depth
     let start = part.start
@@ -22,10 +22,14 @@ priv fn fan_branch(tree: shared.Tree, mut sectors: Vec<Sector>, move part: Secto
     let ids: Vec<u64> = []
     if down {
         for child in tree.people[id].children {
+            if graph.listed && !graph.nodes[child].placed { continue }
+            if graph.bloodline && !birth_parent(tree.people[child],id) { continue }
             if !path.contains(child) { ids.push(child) }
         }
     } else {
         for parent in tree.people[id].parents {
+            if graph.listed && !graph.nodes[parent].placed { continue }
+            if graph.bloodline && !birth_parent(tree.people[id],parent) { continue }
             if !path.contains(parent) { ids.push(parent) }
         }
     }
@@ -42,7 +46,7 @@ priv fn fan_branch(tree: shared.Tree, mut sectors: Vec<Sector>, move part: Secto
     for i in 0..ids.len() {
         let left = start+span*used.to_f32()/total.to_f32()
         used += weights[i]
-        fan_branch(tree,mut sectors,Sector {
+        fan_branch(tree,graph,mut sectors,Sector {
             id: ids[i], down: down, depth: depth+1, start: left,
             end: start+span*used.to_f32()/total.to_f32(), branch: if depth == 0 { i } else { branch }
         },mut path)
@@ -58,15 +62,15 @@ priv fn root_fan(mut s: State, id: u64) {
     let degrees: f32 = if person.children.is_empty() { 60.0 } else if person.parents.is_empty() { 180.0 } else if person.children.len() >= 3 { 135.0 } else { 100.0 }
     let split = 1.5707963-degrees*3.14159265/360.0
     let upper = if person.parents.is_empty() || person.children.is_empty() { split } else { split-3.14159265/14.0 }
-    fan_branch(s.tree,mut s.fan,Sector { id: id, depth: 0, start: -3.14159265-upper, end: upper, branch: 0 },mut path)
-    fan_branch(s.tree,mut s.fan,Sector { id: id, depth: 0, start: split, end: 3.14159265-split, branch: 0, down: true },mut path)
+    fan_branch(s.tree,s.graph,mut s.fan,Sector { id: id, depth: 0, start: -3.14159265-upper, end: upper, branch: 0 },mut path)
+    fan_branch(s.tree,s.graph,mut s.fan,Sector { id: id, depth: 0, start: split, end: 3.14159265-split, branch: 0, down: true },mut path)
     s.camera = .None
 }
 
 priv fn switch_view(mut s: State, fan: bool) {
     if fan == !s.fan.is_empty() { return }
     if fan {
-        if !s.generations.is_empty() { toggle_line(mut s) }
+        if isolated(s) { restore_graph(mut s) }
         s.tree_camera = s.camera
         s.tree_focus = s.focus
         s.panel = true
@@ -74,6 +78,7 @@ priv fn switch_view(mut s: State, fan: bool) {
         root_fan(mut s,s.focus)
     } else {
         s.fan.clear()
+        if s.graph.bloodline { show_bloodline(mut s); return }
         if !s.graph.nodes[s.focus].placed { s.graph = layout(s.tree,s.focus) }
         if s.tree_focus == s.focus { s.camera = s.tree_camera }
         else { center(mut s) }
@@ -147,7 +152,7 @@ priv fn paint_fan(s: State, cam: Camera, size: ui.Size, mut v: ui.View<Msg>) {
             for i in first..limit {
                 let p = s.fan[i]
                 let radius = if i == 0 { 49.0 } else { 32.0+136.0*p.depth.to_f32() }
-                let color = if i == 0 { 0x186e68u32 } else if p.id == s.focus { 0x50739bu32 } else if p.down { descendants[p.depth-1] } else { colors[(p.branch%3)*3+p.depth-1] }
+                let color = if s.generations.contains(p.id) { if s.maternal { 0x76439fu32 } else { 0x925911u32 } } else if i == 0 { 0x186e68u32 } else if p.id == s.focus { 0x50739bu32 } else if p.down { descendants[p.depth-1] } else { colors[(p.branch%3)*3+p.depth-1] }
                 let gap = std.num.min(2.2/radius,(p.end-p.start)*0.1)
                 c.arc(origin,radius*z,if i == 0 { 0.0 } else { p.start+gap },
                     if i == 0 { 6.2831853 } else { p.end-gap },
@@ -184,6 +189,6 @@ priv fn paint_fan(s: State, cam: Camera, size: ui.Size, mut v: ui.View<Msg>) {
         }
         fan_direction(mut v,origin,up,z,false)
         fan_direction(mut v,origin,down,z,true)
-        if s.fan.len() == 1 { fan_label(mut v,"No parents or children",origin.x,origin.y+130.0*z,z,15.0) }
+        if s.fan.len() == 1 { fan_label(mut v,if filtered(s) { "No parents or children match this filter" } else { "No parents or children" },origin.x,origin.y+130.0*z,z,15.0) }
     }
 }

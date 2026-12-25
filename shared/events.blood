@@ -1,15 +1,55 @@
 namespace shared
 
+// Keep the tag path alongside its display label. Repeated fields (translations,
+// address lines, witnesses, citations) retain their order and original text.
+@derive(std.Json)
+pub struct Attribute {
+    pub reference: str = ""
+    pub path: str
+    pub label: str
+    pub value: str
+}
+
+@derive(std.Json)
+pub struct PersonalName {
+    pub text: str
+    pub parts: Vec<Attribute> = []
+}
+
+@derive(std.Json)
+pub struct Association {
+    pub person: u64
+    pub role: str
+    pub context: str = ""
+}
+
+@derive(std.Json)
+pub struct Kinship {
+    pub person: u64
+    pub role: str
+    pub pedigree: str = ""
+    pub status: str = ""
+    pub adopter: str = ""
+}
+
 @derive(std.Json)
 pub struct LifeEvent {
-    pub label: str
+    pub linked: bool = false
+    pub witness_key: str = ""
+    pub label: str = ""
+    pub tag: str = ""
+    pub value: str = ""
     pub date: str = ""
     pub place: str = ""
+    pub fields: Vec<Attribute> = []
+    pub witnesses: Vec<Association> = []
     pub partners: Vec<u64> = []
 }
 
-priv fn event_label(tag: str) -> str {
+pub fn event_label(tag: str) -> str {
     match tag {
+        "BIRT" => "Born"
+        "DEAT" => "Died"
         "MARR" => "Married"
         "DIV" => "Divorced"
         "ENGA" => "Engaged"
@@ -18,28 +58,225 @@ priv fn event_label(tag: str) -> str {
         "IMMI" => "Immigrated"
         "NATU" => "Naturalized"
         "EVEN" => "Event"
+        "FACT" => "Fact"
+        "TITL" => "Title"
+        "OCCU" => "Occupation"
+        "EDUC" => "Education"
+        "RESI" => "Residence"
+        "RELI" => "Religion"
+        "NATI" => "Nationality"
+        "CENS" => "Census"
+        "EMIG" => "Emigrated"
+        "RETI" => "Retired"
+        "BURI" => "Buried"
+        "CREM" => "Cremated"
+        "BAPM" => "Baptized"
+        "CHR" => "Christened"
+        "CHRA" => "Adult christening"
+        "CONF" => "Confirmation"
+        "BARM" => "Bar mitzvah"
+        "BASM" => "Bat mitzvah"
+        "BLES" => "Blessing"
+        "FCOM" => "First communion"
+        "ORDN" => "Ordained"
+        "WILL" => "Will"
+        "PROB" => "Probate"
+        "PROP" => "Property"
+        "DSCR" => "Physical description"
+        "MARL" => "Marriage license"
+        "MARC" => "Marriage contract"
+        "MARB" => "Marriage banns"
+        "MARS" => "Marriage settlement"
+        "DIVF" => "Divorce filed"
+        "ANUL" => "Annulment"
+        "NCHI" => "Recorded children"
+        "NMR" => "Recorded marriages"
+        "CAST" => "Caste"
+        "IDNO" => "Identification number"
         _ => ""
     }
 }
 
-priv fn read_event(mut events: Vec<LifeEvent>, level: u64, section: str, tag: str, value: str) {
-    let label = event_label(section)
-    if label.is_empty() { return }
-    if level == 1 { events.push(LifeEvent { label: move label }); return }
-    if level != 2 || events.is_empty() { return }
-    let i = events.len()-1
-    if tag == "DATE" { events[i].date = value.clone() }
-    if tag == "PLAC" { events[i].place = value.clone() }
-    if tag == "TYPE" && section == "EVEN" && !value.is_empty() { events[i].label = value.clone() }
+pub fn attribute_label(path: str) -> str {
+    match path {
+        "GIVN" => "Given names"
+        "SURN" => "Surname"
+        "NICK" => "Nickname"
+        "NPFX" => "Prefix"
+        "NSFX" => "Suffix"
+        "SPFX" => "Surname prefix"
+        "TYPE" => "Type"
+        "TYPE.PHRASE" => "Description"
+        "TRAN" => "Translation"
+        "TRAN.LANG" => "Language"
+        "CAUS" => "Cause"
+        "AGE" => "Age"
+        "HUSB.AGE" => "Husband’s age"
+        "WIFE.AGE" => "Wife’s age"
+        "AGNC" => "Agency"
+        "RELI" => "Religion"
+        "DATE.TIME" => "Time"
+        "DATE.PHRASE" => "Recorded date"
+        "PLAC.FORM" => "Place hierarchy"
+        "PLAC.MAP.LATI" => "Latitude"
+        "PLAC.MAP.LONG" => "Longitude"
+        "PLAC.TRAN" => "Place translation"
+        "PLAC.TRAN.LANG" => "Place language"
+        "ADDR" => "Address"
+        "ADDR.ADR1" => "Street"
+        "ADDR.ADR2" => "Address line 2"
+        "ADDR.ADR3" => "Address line 3"
+        "ADDR.CITY" => "City"
+        "ADDR.STAE" => "State / province"
+        "ADDR.POST" => "Postal code"
+        "ADDR.CTRY" => "Country"
+        "NOTE" => "Note"
+        "SNOTE" => "Shared note"
+        "PLAC.NOTE" => "Place note"
+        "SOUR" => "Source"
+        "SOUR.PAGE" => "Page"
+        "SOUR.QUAY" => "Evidence quality"
+        "SOUR.DATA.TEXT" => "Transcript"
+        "SOUR.DATA.DATE" => "Record date"
+        "SOUR.NOTE" => "Citation note"
+        "FAMC.ADOP" => "Adopting parent"
+        "UID" => "Unique identifier"
+        "EXID" => "External identifier"
+        "REFN" => "Reference"
+        "EXID.TYPE" => "Identifier type"
+        "REFN.TYPE" => "Reference type"
+        "CHAN.DATE" => "Last changed"
+        "CREA.DATE" => "Created"
+        _ => ""
+    }
 }
 
-// Preserve GEDCOM date text. Interleave individual and family milestones by year.
-priv fn event_year(date: str) -> u64 {
+priv fn field(mut fields: Vec<Attribute>, path: str, value: str) {
+    if path.ends_with(".CONT") && !fields.is_empty() {
+        let i = fields.len()-1
+        if path == "${fields[i].path}.CONT" { fields[i].value.push("\n$value") }
+        return
+    }
+    let label = attribute_label(path)
+    if !label.is_empty() && !value.is_empty() {
+        fields.push(Attribute { path: path.clone(), label: move label, value: value.clone() })
+    }
+}
+
+priv fn read_event(mut events: Vec<LifeEvent>, level: u64, section: str, path: str, value: str) {
+    if level == 1 {
+        let label = event_label(section)
+        if label.is_empty() { return }
+        events.push(LifeEvent { tag: section.clone(), label: move label, value: value.clone() })
+        return
+    }
+    if events.is_empty() { return }
+    let i = events.len()-1
+    if events[i].tag != section { return }
+    if path == "DATE" { events[i].date = value.clone() }
+    else if path == "PLAC" { events[i].place = value.clone() }
+    else if path == "TYPE" && (section == "EVEN" || section == "FACT") && !value.is_empty() { events[i].label = value.clone() }
+    else { field(mut events[i].fields,path,value) }
+}
+
+// Sort common GEDCOM dates using the start of a range. Never overwrite
+// qualifiers, alternate calendars or the literal date supplied by the author.
+priv fn date_key(date: str) -> u64 {
+    let month: u64 = 0
+    let day: u64 = 0
+    let months: Vec<str> = ["JAN","FEB","MAR","APR","MAY","JUN","JUL","AUG","SEP","OCT","NOV","DEC"]
     for part in date.split(" ") {
         if part.len() == 4 {
             let year = std.num.parse_u64(part) ?? 0
-            if year > 0 { return year }
+            if year > 0 { return year*10000 + month*100 + day }
+        }
+        if part.len() <= 2 { day = std.num.parse_u64(part) ?? 0 }
+        if part.len() == 3 {
+            for i in 0..12 { if months[i] == part { month = i+1 } }
         }
     }
     std.u64.MAX
+}
+
+priv fn sort_events(mut list: Vec<LifeEvent>) {
+    list.sort_by { (a: LifeEvent, b: LifeEvent) -> Ordering =>
+        let x = date_key(a.date)
+        let y = date_key(b.date)
+        if x < y { .Less } else if x > y { .Greater } else { .Equal }
+    }
+}
+
+pub fn age_label(birth: str, death: str) -> str {
+    let a = date_key(birth)
+    let b = date_key(death)
+    if birth.split(" ").len() != 3 || death.split(" ").len() != 3 || a > b || b == std.u64.MAX { return "" }
+    if a%10000 < 101 || b%10000 < 101 || a%100 == 0 || b%100 == 0 || a%100 > 31 || b%100 > 31 { return "" }
+    let years = b/10000 - a/10000
+    if b%10000 < a%10000 { years -= 1 }
+    "Age $years"
+}
+
+pub fn timeline(p: Person) -> Vec<LifeEvent> {
+    let list = [LifeEvent { tag: "BIRT", label: "Born", date: p.birth.clone(), place: p.birthplace.clone(), fields: p.birth_fields.clone(), witnesses: p.birth_witnesses.clone() }]
+    for e in p.events { list.push(e.clone()) }
+    if p.deceased || !p.death.is_empty() || !p.deathplace.is_empty() || !p.death_fields.is_empty() || !p.death_witnesses.is_empty() {
+        list.push(LifeEvent { tag: "DEAT", label: "Died", date: p.death.clone(), place: p.deathplace.clone(), fields: p.death_fields.clone(), witnesses: p.death_witnesses.clone() })
+    }
+    sort_events(mut list)
+    list
+}
+
+// Imported geographic strings stay intact, including unrecognized formats.
+// Build an external link only from a validated pair of decimal coordinates.
+priv fn coordinate(raw: str, lat: bool) -> str {
+    if raw.is_empty() || raw.len() > 24 { return "" }
+    let minus = raw.starts_with(if lat { "S" } else { "W" }) || raw.starts_with("-")
+    let positive = raw.starts_with(if lat { "N" } else { "E" }) || raw.starts_with("+")
+    let digits = if minus || positive { raw[1..raw.len()].trim() } else { raw.clone() }
+    if digits.is_empty() || digits.starts_with(".") || digits.ends_with(".") { return "" }
+    for c in digits.chars() { if (c < '0' || c > '9') && c != '.' { return "" } }
+    let n = std.num.parse_f64(digits) ?? 181.0
+    if n > (if lat { 90.0 } else { 180.0 }) { return "" }
+    if minus { "-$digits" } else { digits.clone() }
+}
+
+pub fn map_url(fields: Vec<Attribute>) -> str {
+    let lat = ""
+    let lon = ""
+    for f in fields {
+        if f.path == "PLAC.MAP.LATI" { lat = coordinate(f.value,true) }
+        if f.path == "PLAC.MAP.LONG" { lon = coordinate(f.value,false) }
+    }
+    if lat.is_empty() || lon.is_empty() { return "" }
+    "https://www.openstreetmap.org/?mlat=$lat&mlon=$lon#map=13/$lat/$lon"
+}
+
+pub fn current_fields(fields: Vec<Attribute>, date_changed: bool, place_changed: bool) -> Vec<Attribute> {
+    fields.filter { f =>
+        !(date_changed && f.path.starts_with("DATE.")) &&
+        !(place_changed && (f.path.starts_with("PLAC.") || f.path.starts_with("ADDR")))
+    }
+}
+
+pub fn role_label(role: str) -> str {
+    match role {
+        "CHALLENGED" => "Challenged"
+        "DISPROVEN" => "Disproven"
+        "PROVEN" => "Proven"
+        "WITN" => "Witness"
+        "GODP" => "Godparent"
+        "FRIEND" => "Friend"
+        "OFFICIATOR" => "Officiant"
+        "CLERGY" => "Clergy"
+        "FATH" => "Father"
+        "MOTH" => "Mother"
+        "HUSB" => "Husband"
+        "WIFE" => "Wife"
+        "BOTH" => "Both parents"
+        "BIRTH" => "Birth"
+        "MARRIED" => "Married"
+        "AKA" => "Also known as"
+        "ADOPTED" => "Adopted"
+        _ => role.clone()
+    }
 }

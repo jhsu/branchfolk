@@ -1,7 +1,11 @@
 namespace desktop
 
 priv extern service Photos {
+    fn choose_date(initial: [u8], mut out: [u8]) -> u64 = "family_choose_date"
+    fn choose_tree(mut out: [u8]) -> u64 = "family_choose_tree"
     fn choose(mut out: [u8]) -> u64 = "family_choose_media"
+    fn bundle_resources() -> u64 = "family_bundle_resources"
+    fn start_updates() = "family_start_updates"
     fn dock_icon() = "family_dock_icon"
     fn thumbnail(data: [u8], mut pixels: [u8]) -> u64 = "family_thumbnail"
 }
