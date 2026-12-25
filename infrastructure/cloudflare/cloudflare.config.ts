@@ -7,12 +7,12 @@ declare const process: { env: { BRANCHFOLK_D1_ID?: string } }
 const storeId = "48f41e28ccbd4527989a3e003f417ad9"
 
 export default defineConfig(({ mode = "production", isPreview }) => {
-  if (isPreview || !["production", "staging", "development"].includes(mode))
+  if (isPreview || !["production", "development"].includes(mode))
     throw new Error("Use a named Branchfolk environment")
   const production = mode === "production"
   const dev = mode === "development"
   const name = production ? "branchfolk" : `branchfolk-${mode}`
-  const site = dev ? "127.0.0.1:8787" : production ? "branchfolk.com" : "staging.branchfolk.com"
+  const site = dev ? "127.0.0.1:8787" : "branchfolk.com"
   const container = defineContainer({
     name, schedulingPolicy: "durable-object",
     images: { base: { dockerfile: "./Dockerfile", buildContext: "../.." } },

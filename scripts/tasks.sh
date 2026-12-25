@@ -53,20 +53,15 @@ case "$task" in
   build:all) desktop; server; cf build ;;
   test:all) tests ;;
   verify) verify ;;
-  deploy:staging|deploy:production)
-    mode=${task#*:}
-    script=deploy:staging
-    host=staging.branchfolk.com
-    if [[ $mode == production ]]; then script=deploy; host=branchfolk.com; fi
-    if [[ $# == 1 && $1 == --dry-run ]]; then cf "$script" --dry-run; exit; fi
-    if [[ $mode == production ]]; then
-      [[ $# == 1 && $1 == --confirm-production ]] || { echo 'Pass --confirm-production after checking staging.' >&2; exit 2; }
-    elif [[ $# != 0 ]]; then echo 'Expected no arguments or --dry-run' >&2; exit 2; fi
+  deploy:production)
+    host=branchfolk.com
+    if [[ $# == 1 && $1 == --dry-run ]]; then cf deploy --dry-run; exit; fi
+    if [[ $# != 0 ]]; then echo 'Expected no arguments or --dry-run' >&2; exit 2; fi
     # The Cloudflare stack runs on Linux CI as well as developer Macs.
     if [[ -z ${GITHUB_ACTIONS:-} ]]; then verify; else cf check; fi
     cf test:stack
-    cf "$script" --dry-run
-    cf "$script"
+    cf deploy --dry-run
+    cf deploy
     health=$(curl -fsS --retry 6 --retry-all-errors --max-time 30 "https://$host/health")
     [[ $health == 'Branchfolk ready' ]] || { echo "Unexpected health response at $host" >&2; exit 1; }
     echo "Healthy: https://$host"

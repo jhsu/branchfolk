@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       production:
-        description: Deploy this main commit to staging, then request production approval
+        description: Deploy this main commit to production
         type: boolean
         default: false
 
@@ -37,26 +37,9 @@ jobs:
       - run: bun run verify
       - run: bun run package:desktop
 
-  staging:
-    needs: verify
-    if: github.ref == 'refs/heads/main' && vars.ENABLE_WEB_DEPLOY == 'true'
-    runs-on: ubuntu-latest
-    environment: staging
-    concurrency: branchfolk-staging
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 24
-      - uses: oven-sh/setup-bun@v2
-      - run: cd infrastructure/cloudflare && bun install --frozen-lockfile
-      - run: bun run publish:staging
-        env:
-          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-
   production:
-    needs: staging
-    if: github.event_name == 'workflow_dispatch' && inputs.production
+    needs: verify
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.production && vars.ENABLE_WEB_DEPLOY == 'true'
     runs-on: ubuntu-latest
     environment: production
     concurrency: branchfolk-production
@@ -67,7 +50,7 @@ jobs:
           node-version: 24
       - uses: oven-sh/setup-bun@v2
       - run: cd infrastructure/cloudflare && bun install --frozen-lockfile
-      - run: bun run publish:production --confirm-production
+      - run: bun run publish:production
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
 

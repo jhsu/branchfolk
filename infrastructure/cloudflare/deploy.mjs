@@ -6,10 +6,9 @@ import { existsSync, mkdirSync, writeFileSync, statSync, readFileSync } from "no
 
 const mode = process.argv[2]
 const args = process.argv.slice(3)
-if (!["production","staging"].includes(mode) || args.some(a=>a!=="--dry-run"))
-  throw Error("Expected production or staging and optional --dry-run")
-const prod = mode==="production"
-const name = prod ? "branchfolk" : "branchfolk-staging"
+if (mode !== "production" || args.length > 1 || args.some(a=>a!=="--dry-run"))
+  throw Error("Expected production and optional --dry-run")
+const name = "branchfolk"
 const bucket = name+"-media"
 const account = "7baf58450cc1cb43e5a20c99d24edce3"
 const store = "48f41e28ccbd4527989a3e003f417ad9"
@@ -41,12 +40,10 @@ run("cf",["workers","types","--mode",mode])
 run("tsc",["--noEmit"])
 const deploy=["deploy","--mode",mode]
 if (!args.includes("--dry-run")) {
-  if (prod) {
-    const secrets=query(["secrets-store","secrets","list","--store-id",store,"--search","BRANCHFOLK_PRODUCTION_GOOGLE"])
-    for(const key of ["ID","SECRET"]) {
-      if (!secrets.some(s=>s.name===`BRANCHFOLK_PRODUCTION_GOOGLE_CLIENT_${key}` && s.status==="active" && s.scopes.includes("workers")))
-        throw Error(`Google client ${key} is missing or inactive`)
-    }
+  const secrets=query(["secrets-store","secrets","list","--store-id",store,"--search","BRANCHFOLK_PRODUCTION_GOOGLE"])
+  for(const key of ["ID","SECRET"]) {
+    if (!secrets.some(s=>s.name===`BRANCHFOLK_PRODUCTION_GOOGLE_CLIENT_${key}` && s.status==="active" && s.scopes.includes("workers")))
+      throw Error(`Google client ${key} is missing or inactive`)
   }
   const current=query(["workers","secrets","list","--worker",name],10007)
   if (process.env.GITHUB_ACTIONS && !current?.some(s=>s.name==="SETUP_CODE"))

@@ -5,7 +5,6 @@
     "dev": "node assets.mjs && cf dev --mode development -- --ip 127.0.0.1 --port 8787",
     "build": "node assets.mjs && cf build",
     "deploy": "node deploy.mjs production",
-    "deploy:staging": "node deploy.mjs staging",
     "check": "node assets.mjs && cf workers types && tsc --noEmit",
     "dry-run": "node assets.mjs && cf deploy --dry-run",
     "test:stack": "node assets.mjs && node test-storage.mjs && python3 test-stack.py"

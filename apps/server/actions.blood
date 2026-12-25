@@ -2,7 +2,7 @@ namespace server
 
 priv fn public_host() -> str { "branchfolk.com" }
 
-priv fn secure_host(host: str) -> bool { host == public_host() || host == "staging.branchfolk.com" }
+priv fn secure_host(host: str) -> bool { host == public_host() }
 
 priv fn origin_for(host: str) -> str {
     if secure_host(host) { "https://$host" } else { "http://$host" }
@@ -218,7 +218,7 @@ pub fn main() -> u8 {
         let smoke = std.sys.Env.var("FAMILY_SMOKE") == .Some("1")
         let configured = std.sys.Env.var("FAMILY_PUBLIC_ORIGIN") ?? ""
         let cloud = std.sys.Env.var("BRANCHFOLK_CONTAINER") == .Some("1")
-        let domain = if configured == "https://staging.branchfolk.com" { "staging.branchfolk.com" } else { public_host() }
+        let domain = public_host()
         if !configured.is_empty() && configured != origin_for(domain) {
             std.sys.Stdio.eprintln("Invalid Branchfolk public origin.")
             return 1

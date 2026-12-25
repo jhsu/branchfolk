@@ -534,12 +534,11 @@ Test updates from an older installed release before announcing a new one.
 The Branchfolk workflow checks pull requests and main on a hosted Mac.
 Publishing is opt-in. Configure the following in the private source repository:
 
-- After the first local Cloudflare deployment for each environment, set the
-  `CLOUDFLARE_API_TOKEN` secret separately in `staging` and `production`.
-  Require reviewers on `production`, restrict both environments to `main`,
-  then set repository variable `ENABLE_WEB_DEPLOY=true`. Main pushes deploy
-  staging. Run the workflow manually on main with **production** selected to
-  stage the same commit and wait for environment approval before publishing.
+- After the first local Cloudflare deployment, set the `CLOUDFLARE_API_TOKEN`
+  secret in the `production` environment. Restrict it to `main`, require
+  reviewers, and set the repository variable `ENABLE_WEB_DEPLOY=true`.
+  Run the workflow manually on main with **production** selected to deploy
+  after verification and environment approval.
 - For desktop releases, use a dedicated trusted Apple silicon runner labeled
   `branchfolk-signing` with the tools above, an unlocked signing Keychain and
   the same Sparkle key. Limit the runner to trusted workflows. Protect `v*`
@@ -599,15 +598,12 @@ with `(cd infrastructure/cloudflare && bunx cf auth login)`. Confirm the
 account owns branchfolk.com and check for conflicting DNS records.
 
 ```sh
-bun run publish:staging --dry-run
 bun run publish:production --dry-run
-# These next two commands change live resources and may incur charges:
-bun run publish:staging                         # https://staging.branchfolk.com
-# Verify sign-in and an import on staging before continuing.
-bun run publish:production --confirm-production # https://branchfolk.com
+# This changes live resources and may incur charges:
+bun run publish:production # https://branchfolk.com
 ```
 
-`deploy:staging` and `deploy:production` are aliases. Each live command checks
+`deploy:production` is an alias for `publish:production`. The live command checks
 types, runs the isolated stack test (Docker running, port 8787 free), performs
 a dry run, deploys and checks the target's /health response. A failed health
 check reports failure after deployment; it does not roll back database changes.
@@ -616,15 +612,13 @@ at http://127.0.0.1:8787. Its first-run code is `local-development-only-setup`.
 
 The deploy script pins the account, checks production Google credentials,
 creates a private bucket on first deploy, rejects public buckets, and
-generates a random `SETUP_CODE` Worker secret per environment. Read the
-code privately from `infrastructure/cloudflare/.cloudflare/bootstrap/staging.json` or
+generates a random `SETUP_CODE` Worker secret. Read the code privately from
 `infrastructure/cloudflare/.cloudflare/bootstrap/production.json`. Create the first
 administrator with the code, username and password, then remove the local
 file. Registration disables the code. Redeploys retain existing secrets.
 Dry runs skip remote provisioning.
 
-The `branchfolk` Worker uses `branchfolk-media`; `branchfolk-staging` uses
-`branchfolk-staging-media`. They have separate databases. Only production
+The `branchfolk` Worker uses `branchfolk-media`. Production
 reads `BRANCHFOLK_PRODUCTION_GOOGLE_CLIENT_ID` and
 `BRANCHFOLK_PRODUCTION_GOOGLE_CLIENT_SECRET` from Secrets Store on container
 startup. Restart the container after rotation. The Worker enforces HTTPS,
@@ -638,7 +632,7 @@ offline and has its own migrations. Neither connects to D1 directly.
 `(cd infrastructure/cloudflare && bun run dev)` exercises the Cloudflare deployment with local D1 and R2
 emulators. Deploying does not upload any existing local data.
 
-Production uses `branchfolk-db` and staging uses `branchfolk-staging-db`.
+Production uses `branchfolk-db`.
 The deployment command creates the matching D1 database on first deploy,
 applies the SQL migrations under `infrastructure/cloudflare/migrations` by
 database UUID, and binds that UUID as `DB`. If a Worker exists and its
@@ -657,7 +651,7 @@ whose response was lost.
 
 Use the API for changes. Direct SQL edits bypass the revision check; stop
 the container before maintenance and restart it afterwards. Test cold-start
-times and import sizes in staging: the workspace loads all rows, and D1
+times and import sizes locally before deploying: the workspace loads all rows, and D1
 limits individual rows to 2 MB. Original GEDCOM and GEDZIP files, extracted
 media and attachments live in the private R2 bucket. Keep independent R2
 backups; D1 Time Travel cannot restore deleted objects.
