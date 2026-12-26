@@ -154,7 +154,11 @@ priv fn center(mut s: State) {
 }
 
 priv fn select_person(mut s: State, id: u64, remember: bool, recenter: bool) {
-    if isolated(s) && (s.graph.bloodline || !s.graph.nodes[id].placed) { toggle_others(mut s) }
+    let retrace = isolated(s) && s.graph.bloodline
+    if retrace { toggle_others(mut s) }
+    else if s.before_trace is .Some(prior) {
+        if !prior.nodes[id].placed { toggle_others(mut s) }
+    }
     if s.graph.listed && !s.graph.nodes[id].placed { clear_filter(mut s) }
     if s.focus != id { s.section = "Overview" }
     if !s.fan.is_empty() {
@@ -163,7 +167,12 @@ priv fn select_person(mut s: State, id: u64, remember: bool, recenter: bool) {
         s.editing = false
         s.directory = false
         s.media_notice = ""
-        if recenter && s.graph.bloodline { show_bloodline(mut s); return }
+        if recenter && s.graph.bloodline {
+            show_bloodline(mut s)
+            if retrace { toggle_others(mut s) }
+            return
+        }
+        if retrace { toggle_others(mut s); return }
         if !s.generations.is_empty() { trace(mut s) }
         if recenter { root_fan(mut s,id) }
         return
@@ -175,12 +184,14 @@ priv fn select_person(mut s: State, id: u64, remember: bool, recenter: bool) {
     let opening = !s.panel
     s.panel = true
     s.directory = false
-    if s.graph.bloodline { show_bloodline(mut s); return }
+    if s.graph.bloodline {
+        show_bloodline(mut s)
+        if retrace { toggle_others(mut s) }
+        return
+    }
     if !s.generations.is_empty() {
-        if isolated(s) && s.before_trace is .Some(g) {
-            if g.nodes[id].placed { trace(mut s); return }
-            toggle_line(mut s)
-        } else if s.graph.nodes[id].placed { trace(mut s) }
+        if isolated(s) { trace(mut s); return }
+        if s.graph.nodes[id].placed { trace(mut s) }
         else { toggle_line(mut s) }
     }
     if !s.graph.nodes[id].placed {

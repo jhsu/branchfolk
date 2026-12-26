@@ -11,10 +11,6 @@ priv struct Account {
 
 // Resolve trusted local policy once per immutable import. Never read roles
 // or grants from the GEDCOM, archive, or browser request.
-pub fn authorize(mut tree: Tree, source: [u8], actor: str, policy: str) {
-    authorize_digest(mut tree,std.enc.hex_str(std.crypto.sha256(source)),actor,policy)
-}
-
 pub fn authorize_digest(mut tree: Tree, hash: str, actor: str, policy: str) {
     tree.admin = false
     tree.actor = if actor.is_empty() { "Viewer" } else { actor.clone() }
@@ -64,13 +60,4 @@ pub fn rename(mut tree: Tree, index: u64, name: str) -> bool {
     }
     tree.people[index].name = value.clone()
     true
-}
-
-pub fn open_tree(source: [u8]) -> Tree needs { std.sys.Env, std.sys.Fs } {
-    let tree = import_bytes(source)
-    let file = std.sys.Env.var("FAMILY_PERMISSIONS") ?? ""
-    let actor = std.sys.Env.var("FAMILY_USER") ?? ""
-    let policy = if file.is_empty() { "" } else { std.sys.Fs.read_text(file) ?? "" }
-    authorize(mut tree, source, actor, policy)
-    tree
 }

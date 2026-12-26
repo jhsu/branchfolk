@@ -46,7 +46,7 @@ export const events={
   "CAST": "Caste",
   "IDNO": "Identification number"
 }
-export const labels={
+const labels={
   "GIVN": "Given names",
   "SURN": "Surname",
   "NICK": "Nickname",
@@ -110,7 +110,7 @@ const isSource=key=>key==="SOUR" || key.startsWith("SOUR.")
 const enums={
   "SOUR.QUAY":[["","Not rated"],["3","Direct evidence"],["2","Secondary evidence"],["1","Questionable"],["0","Unreliable"]]
 }
-export const nameTypes=[["","Not specified"],["BIRTH","Birth name"],["MAIDEN","Maiden name"],["MARRIED","Married name"],["AKA","Also known as"],["IMMIGRANT","Immigrant name"],["PROFESSIONAL","Professional name"],["OTHER","Other"]]
+const nameTypes=[["","Not specified"],["BIRTH","Birth name"],["MAIDEN","Maiden name"],["MARRIED","Married name"],["AKA","Also known as"],["IMMIGRANT","Immigrant name"],["PROFESSIONAL","Professional name"],["OTHER","Other"]]
 export const coupleEvents=["ENGA","MARB","MARC","MARL","MARS","MARR","DIVF","DIV","ANUL"]
 const groups=[
   ["Family",["MARR","ENGA","DIV","ANUL","ADOP"]],

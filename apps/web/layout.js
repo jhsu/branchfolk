@@ -1,4 +1,5 @@
-export const W = 228, H = 88, STEP = W + 32, ROW = H + 106
+export const W = 228, H = 88
+const STEP = W + 32, ROW = H + 106
 
 // Walk both directions once. A relative shared by several branches gets one
 // position. In inconsistent pedigrees the shortest path seeds the generation.

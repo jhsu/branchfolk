@@ -1,5 +1,4 @@
 Package {
     name: "shared"
-    caps: [.Fs, .Env]
     deps: [Dep { name: "zip", source: .Blood }]
 }

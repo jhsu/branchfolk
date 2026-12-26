@@ -156,9 +156,7 @@ tool.arguments = ["-c","icns",url.path,"-o","branchfolk.icns"]
 try tool.run()
 tool.waitUntilExit()
 precondition(tool.terminationStatus == 0)
-try draw(1024,URL(fileURLWithPath:"branchfolk-mac.png"))
-for (size, name) in [(16,"branchfolk/favicon-16"),(32,"favicon"),(192,"branchfolk-192"),
-                     (512,"branchfolk-512"),(1024,"branchfolk-icon")] {
+for (size, name) in [(32,"favicon"),(192,"branchfolk-192")] {
     try render(size,.web).write(to:URL(fileURLWithPath:"\(name).png"))
 }
 try render(180,.touch).write(to:URL(fileURLWithPath:"apple-touch-icon.png"))

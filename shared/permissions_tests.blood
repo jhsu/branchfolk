@@ -1,5 +1,9 @@
 namespace shared
 
+priv fn authorize(mut tree: Tree, source: [u8], actor: str, policy: str) {
+    authorize_digest(mut tree,std.enc.hex_str(std.crypto.sha256(source)),actor,policy)
+}
+
 priv fn access_tree() -> Tree {
     Tree { people: [
         Person { id: "a", children: [1] },

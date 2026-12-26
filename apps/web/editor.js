@@ -102,7 +102,7 @@ export function openEditor({people,index,access,relation="",target={},avatar,sav
   const timeline=pane("Timeline")
   const eventRows=make("div","event-rows"), own=new Map(), couples=new Map(), removed=[]
   const chooser=make("div")
-  const add=action(timeline,"+ Add event or fact",()=>{
+  action(timeline,"+ Add event or fact",()=>{
     if(chooser.hidden) startEvent()
     else chooser.hidden=true
   },"add primary")
@@ -258,7 +258,7 @@ export function openEditor({people,index,access,relation="",target={},avatar,sav
       if(!admin) continue
       const tools=make("div","editor-tools")
       action(tools,`+ New ${kind}`,()=>guard(()=>addRelative(kind)))
-      const search=personSearch(section,`Find an existing ${kind}`,i=>i!==index && !listed.has(i) && !(kind==="sibling" && siblings.has(i)),i=>{
+      const search=personSearch(`Find an existing ${kind}`,i=>i!==index && !listed.has(i) && !(kind==="sibling" && siblings.has(i)),i=>{
         // Choosing someone just unlinked restores the original row.
         const previous=links.get(kind+i)
         if(previous?.remove) return [...rows.children].find(row=>row.classList.contains("unlinked") && row.textContent.includes(people[i].id))?.querySelector("button:last-child").click()
@@ -270,7 +270,7 @@ export function openEditor({people,index,access,relation="",target={},avatar,sav
       findRelative=wanted=>wanted===kind ? search.toggle() : previous(wanted)
     }
   }
-  function personSearch(parent,name,allowed,choose) {
+  function personSearch(name,allowed,choose) {
     const box=make("div","person-search"), query=input(box,name), results=make("div")
     query.type="search"
     query.placeholder="Name, birth date or record ID"

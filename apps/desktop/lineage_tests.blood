@@ -67,7 +67,7 @@ test "the trace eye stays in the toolbar and toggles the visible people" {
         w.input_with(mut s,.Up { x: r.x+12.0,y: r.y+12.0 },draw,dispatch)
         if key == "others" { assert isolated(s) == (active && !was) }
         if key == "line" { assert s.generations.contains(1) }
-        if isolated(s) { assert s.graph.ids.len() == 2 && s.graph.nodes[if s.maternal { 2 } else { 1 }].placed }
+        if isolated(s) { assert s.graph.ids.len() == 2 && s.graph.nodes[if s.maternal { 2u64 } else { 1u64 }].placed }
     }
     assert s.maternal && s.graph.ids.len() == 3
 }

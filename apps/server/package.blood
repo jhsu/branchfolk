@@ -11,6 +11,6 @@ Package {
     deps: [
         Dep { name: "database", caps: [.Fs, .Env, .Clock, .Random], allow_ffi: true }
         Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
-        Dep { name: "shared", caps: [.Fs, .Env] }
+        Dep { name: "shared" }
     ]
 }
