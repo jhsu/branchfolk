@@ -1,14 +1,68 @@
-# Branchfolk
+# ![Branchfolk](branding/branchfolk-banner.png)
 
-Branchfolk is a family tree manager being built in [Blood](https://github.com/anomalyco/blood). The goal is to connect people and relationships with the photos, videos, audio recordings, and documents that tell their stories.
+Branchfolk is a family tree app for Mac and the web. Build a tree from scratch
+on your Mac or import a GEDCOM 7 file. Explore generations in a tree or fan
+chart, trace maternal and paternal lines, and add photos, recordings and
+documents to relatives’ profiles.
 
-## Planned experience
+You can work offline on your Mac without an account. To collaborate, share
+a tree on the web, choose which relatives each person can see or edit, and
+[sync a copy to your Mac](#syncing-trees-on-macos).
 
-- **Family tree:** Create profiles, record relationships, and explore generations of a family.
-- **Multimedia:** Link an item to multiple people or events. A family reunion photo, for example, could appear on each relative’s profile without uploading separate copies.
-- **Desktop and web:** Each app will have its own interface and feature set. They’ll share family data definitions and rules, not necessarily screens or workflows.
+## Install on Mac
 
-The web app stores trees on a local Blood server. Desktop currently opens local files independently.
+**Requires an Apple silicon Mac running macOS 15 or later.**
+
+1. Open the [latest release](https://github.com/jhsu/branchfolk/releases/latest).
+   Under **Assets**, download the `arm64.dmg` file and `SHA256SUMS`.
+2. With both files in Downloads, verify the disk image in Terminal:
+
+   ```sh
+   cd ~/Downloads
+   shasum -a 256 -c SHA256SUMS
+   ```
+
+   Continue only if the downloaded DMG reports `OK`.
+3. Open the DMG, drag **Branchfolk** into **Applications**, then open it from there.
+
+Version 0.1.2 is ad hoc signed and hasn’t been notarized by Apple. If macOS
+blocks the first launch and you trust the download, go to **System Settings →
+Privacy & Security → Open Anyway**. To update this version, quit Branchfolk
+and repeat the installation steps, choosing **Replace** when prompted.
+
+In **Trees**, choose **Open example** to explore the fictional Bennett–Lin
+family, **New Tree** to start with one person, or **Import Tree** to open a
+GEDCOM (`.ged`, `.gedcom`) or [GEDZIP archive with media](#multimedia-and-gedzip)
+(`.gedzip`, `.gdz`).
+
+## Use Branchfolk on the web
+
+Open [branchfolk.com](https://branchfolk.com) and sign in. If you’re new and
+received an invitation, choose **Use invitation** and enter the username and
+code you received. If you already have an account, accept the code in
+**Account settings**. Choose **Switch trees** to open a shared tree.
+
+## Run from source
+
+On an Apple silicon Mac with macOS 15 or later, install Xcode Command Line
+Tools (`xcode-select --install`), [Blood 0.0.22](https://github.com/anomalyco/blood/releases/tag/v0.0.22),
+[Bun](https://bun.sh), [Node.js 24+](https://nodejs.org) and Python 3.
+If you already use a newer Blood compiler, run `blood toolchain install 0.0.22`.
+
+```sh
+git clone https://github.com/jhsu/branchfolk.git
+cd branchfolk
+bun run setup
+bun dev
+```
+
+`bun dev` starts the [local web server](#local-web-app) and opens the Mac app
+configured to sync with it. Press Ctrl+C to stop the server. For just one app,
+use `bun run dev:desktop` or `bun run dev:web` instead. The development launcher
+stores trees separately from the installed app.
+
+See [Development](#development) for builds and tests, or jump to
+[accounts and sharing](#accounts-and-sharing) or [storage and backups](#storage-and-http-api).
 
 ## Explore a GEDCOM tree
 
@@ -76,19 +130,6 @@ birth and death information, and links to parents and children. Close it to
 expand the canvas. Selecting another person opens it again. On narrow web
 screens the panel sits below the canvas.
 
-From the workspace root, use Blood 0.0.22 and Xcode Command Line Tools on macOS:
-
-```sh
-bun run setup
-apps/desktop/run.sh "/path/to/family.ged"
-# Or open a zipped tree with its media:
-apps/desktop/run.sh "/path/to/family.gedzip"
-```
-
-Omit the file argument to open the tree picker. The launcher checks for changes on every run and uses Blood's build cache.
-The app bundle includes its executable, icons, example tree and media.
-See [Desktop distribution](#desktop-distribution) for signed releases.
-
 - Drag the background to pan, drag a card to reposition it, and scroll to zoom
   around the pointer. Select a card for the person's profile.
 - **Fit tree** shows the connected family. **Center** returns to the selected
@@ -106,7 +147,7 @@ from the selection. Click a relative to trace from them. In the unfiltered Tree,
 hide or restore other relatives, preserving card positions. Switch lines
 directly or choose **Stop tracing**.
 
-Both views highlight ancestors and descendants together. **Maternal line**
+Both tracing modes highlight ancestors and descendants together. **Maternal line**
 follows mother–child links in both directions; **Paternal line** follows
 father–child links. All children on those links are included, regardless
 of their recorded sex. Grandchildren are highlighted only when the next
@@ -126,15 +167,14 @@ Sync older offline copies again to receive maternal links.
 
 ### Local web app
 
-From the workspace root, build and run the Blood HTTP server:
+After [setup](#run-from-source), start the server from the repository root:
 
 ```sh
-sh apps/server/build.sh
-dist/family-server
+bun run dev:web
 ```
 
 Visit http://127.0.0.1:3070. On first launch, run `cat .family-data/setup-code`
-in a private terminal and enter that code to create the administrator. You can
+in a second, private terminal at the repository root and enter that code to create the administrator. You can
 also configure `FAMILY_SETUP_CODE` (at least 20 bytes) before first startup.
 The code stops working after setup. Then choose **Import & save**. Search by name, record
 ID or birth date. Search includes people outside the displayed family.
@@ -152,7 +192,7 @@ space between generations and reroute around cards as you drag them.
 - With the canvas focused, use arrow keys to pan, +/− to zoom and F to fit.
 
 The server listens on 127.0.0.1 (set `PORT` to change the port). It serves
-the browser assets and imports up to 32 MiB directly in Blood. Use **Saved
+the browser assets and imports up to 32 MiB directly in Blood. Use **Switch
 trees** to reopen a tree, or bookmark the URL with its tree ID. The example
 is saved on first use. Identical imports reopen the same tree with all edits.
 A changed source file is a new tree. Loose media folders stay in the browser;
@@ -459,7 +499,7 @@ over file titles. The reader retains `FORM` and `MEDI` metadata.
 - Duplicate individual/family IDs, missing headers or trailers, and families
   with more than 16 linked partners are rejected.
 
-### Development
+## Development
 
 Run these from the repository root on an Apple silicon Mac with macOS 15+,
 Xcode Command Line Tools, Blood 0.0.22, Bun, Node 24+ and Python 3. Install
@@ -481,6 +521,16 @@ bun run test:all         # Blood, JavaScript and HTTP integration tests
 bun run verify           # tests, Blood checks, app build/smoke test, Worker type checks
 ```
 
+To launch the desktop app with a file from the repository root:
+
+```sh
+apps/desktop/run.sh "/path/to/family.ged"
+apps/desktop/run.sh "/path/to/family.gedzip"
+```
+
+Omit the file argument to open the tree picker. The launcher checks for
+changes on every run and uses Blood's build cache.
+
 To render the example directly, run `mkdir -p dist/screenshots` then
 `dist/branchfolk --preview-example` or `dist/branchfolk --preview-example --command`.
 
@@ -494,8 +544,8 @@ using `.family-desktop/` in this checkout. Opening a bundle directly from
 Finder uses Application Support. Set `FAMILY_DESKTOP_DATA` to override this.
 No existing trees are moved.
 
-For public releases, use a dedicated **public GitHub downloads repository**
-with an initial commit. Keep the source repository and family data private.
+For notarized releases with automatic updates, use a **public GitHub downloads
+repository** with an initial commit. Keep family data out of GitHub.
 Reserve the downloads repository's latest release for Branchfolk: Sparkle
 reads `releases/latest/download/appcast.xml` there.
 
@@ -534,7 +584,7 @@ Test updates from an older installed release before announcing a new one.
 ### GitHub Actions
 
 The Branchfolk workflow checks pull requests and main on a hosted Mac.
-Publishing is opt-in. Configure the following in the private source repository:
+Publishing is opt-in. Configure the following in the source repository:
 
 - After the first local Cloudflare deployment, set the `CLOUDFLARE_API_TOKEN`
   secret in the `production` environment. Restrict it to `main`, require
