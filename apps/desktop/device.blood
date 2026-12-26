@@ -160,16 +160,16 @@ priv fn connection_icon(c: Connection, busy: bool, mut v: ui.View<Msg>) {
 priv fn connection_bar(c: Connection, busy: bool, mut v: ui.View<Msg>, muted: ui.StyleId) {
     if !c.notice.is_empty() { v.text("connection",c.notice,muted) }
     if !c.verifier.is_empty() {
-        v.button("cancel","Cancel",.Connect(3))
+        press(mut v,"cancel","Cancel",.Connect(3))
     } else if !c.account.is_empty() {
         v.row("identity",ui.Box { w: .Hug, gap: 6.0, align: .Center }) { mut v =>
             connection_icon(c,busy,mut v)
-            v.button("account","Linked: ${c.account}  ·  Trees",.Manage)
+            press(mut v,"account","Linked: ${c.account}  ·  Trees",.Manage)
         }
-        if c.temporary { v.button("retry-save","Retry save",.Connect(5)) }
-        v.button("logout","Disconnect",.Connect(2))
+        if c.temporary { press(mut v,"retry-save","Retry save",.Connect(5)) }
+        press(mut v,"logout","Disconnect",.Connect(2))
     } else {
-        v.button("connect","Link account",.Connect(4))
-        v.button("resume","Use saved login",.Connect(0))
+        press(mut v,"connect","Link account",.Connect(4))
+        press(mut v,"resume","Use saved login",.Connect(0))
     }
 }

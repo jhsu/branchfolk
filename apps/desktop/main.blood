@@ -54,6 +54,7 @@ priv enum Msg {
     Fit
     Center
     Reset
+    Rotate
     Zoom { camera: Camera }
     Pointer { event: ui.InputEvent }
 }
@@ -77,12 +78,16 @@ priv struct State {
     auto_sync: AutoSync = AutoSync {}
     local: Local = Local {}
     graph: Graph
+    sideways: bool = false
     fan: Vec<Sector> = []
     tree_camera: Option<Camera> = .None
     tree_focus: u64 = 0
     // Signed generation distance in the trace, independent of full-tree layout.
     maternal: bool = false
     generations: Map<u64,i64> = Map.new()
+    before_trace: Option<Graph> = .None
+    trace_camera: Option<Camera> = .None
+    trace_focus: u64 = 0
     original_graph: Option<Graph> = .None
     original_camera: Option<Camera> = .None
     original_focus: u64 = 0
@@ -113,7 +118,7 @@ priv struct State {
 }
 
 priv fn initial(move tree: shared.Tree) -> State {
-    let graph = layout(tree, 0)
+    let graph = layout(tree, 0, false)
     let s = State { tree: move tree, graph: move graph }
     open_branch(mut s)
     s
@@ -149,6 +154,7 @@ priv fn center(mut s: State) {
 }
 
 priv fn select_person(mut s: State, id: u64, remember: bool, recenter: bool) {
+    if isolated(s) && (s.graph.bloodline || !s.graph.nodes[id].placed) { toggle_others(mut s) }
     if s.graph.listed && !s.graph.nodes[id].placed { clear_filter(mut s) }
     if s.focus != id { s.section = "Overview" }
     if !s.fan.is_empty() {
@@ -171,14 +177,14 @@ priv fn select_person(mut s: State, id: u64, remember: bool, recenter: bool) {
     s.directory = false
     if s.graph.bloodline { show_bloodline(mut s); return }
     if !s.generations.is_empty() {
-        if isolated(s) && s.original_graph is .Some(g) {
+        if isolated(s) && s.before_trace is .Some(g) {
             if g.nodes[id].placed { trace(mut s); return }
             toggle_line(mut s)
         } else if s.graph.nodes[id].placed { trace(mut s) }
         else { toggle_line(mut s) }
     }
     if !s.graph.nodes[id].placed {
-        s.graph = layout(s.tree, id)
+        s.graph = layout(s.tree, id, s.sideways)
         open_branch(mut s)
     }
     if recenter || opening { center(mut s) }
@@ -350,12 +356,13 @@ priv fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .Fit => s.camera = .None
         .Center => { if s.fan.is_empty() { center(mut s) } else { select_person(mut s,s.focus,true,true) } }
         .Reset => {
-            if s.graph.listed { show_list(mut s) }
+            if isolated(s) { trace(mut s) }
+            else if s.graph.listed { show_list(mut s) }
             else if s.graph.bloodline { show_bloodline(mut s) }
-            else if s.original_graph.is_some() { trace(mut s) }
-            else { s.graph = layout(s.tree, s.graph.ids[0]) }
+            else { s.graph = layout(s.tree, s.graph.ids[0], s.sideways) }
             s.camera = .None
         }
+        .Rotate => { if s.fan.is_empty() { rotate(mut s) } }
         .Zoom(cam) => s.camera = .Some(cam)
         .Pointer(e) => pointer(mut s, e)
     }
@@ -368,7 +375,7 @@ priv fn sidebar(s: State, mut v: ui.View<Msg>, muted: ui.StyleId) {
             let title = if s.directory { "All people" } else { "Person details" }
             v.text("label", title, v.style(ui.Style { font: ui.Font { face: ui.FACE_SEMIBOLD, size_pt: 15.0 } }))
             v.space()
-            v.button("close", "Close", .ClosePanel)
+            press(mut v,"close", "Close", .ClosePanel)
         }
         if s.directory {
             v.text("find", "Search by name or record ID", muted)
@@ -378,15 +385,15 @@ priv fn sidebar(s: State, mut v: ui.View<Msg>, muted: ui.StyleId) {
             if total == 0 { v.text("empty", "No matching people", muted) }
             else { v.text("page", "${s.start + 1} – $end of $total", muted) }
             v.row("pages", ui.Box { gap: 8.0 }) { mut v =>
-                if s.start > 0 { v.button("prev", "Previous", .Page(s.start - 20)) }
-                if end < total { v.button("next", "Next", .Page(end)) }
+                if s.start > 0 { press(mut v,"prev", "Previous", .Page(s.start - 20)) }
+                if end < total { press(mut v,"next", "Next", .Page(end)) }
             }
             v.scroll("list${s.start}", ui.Box { h: .Fill, gap: 6.0 }) { mut v =>
                 for index in s.start..end {
                     let i = if s.query.is_empty() { index } else { s.matches[index] }
                     v.row("row$i",ui.Box { gap: 6.0 }) { mut v =>
-                        v.button_box("i$i", s.tree.people[i].name, .Fill, .Fixed(34.0), ui.StyleId.none(), .Focus(i))
-                        v.button("membership","+ List…",.Lists { page: .Add(i), index: 0 })
+                        v.button_box("i$i", s.tree.people[i].name, .Fill, .Fixed(34.0), row_style(mut v), .Focus(i))
+                        press(mut v,"membership","+ List…",.Lists { page: .Add(i), index: 0 })
                     }
                 }
             }
@@ -403,7 +410,7 @@ priv fn sidebar(s: State, mut v: ui.View<Msg>, muted: ui.StyleId) {
                     }
                 }
                 if !s.generations.is_empty() { line_panel(s,mut v,muted); return }
-                v.button("membership","Add to list…",.Lists { page: .Add(s.focus), index: 0 })
+                press(mut v,"membership","Add to list…",.Lists { page: .Add(s.focus), index: 0 })
                 if !compact {
                     if portrait(s,s.focus) is .Some(photo) {
                         v.row("photo",ui.Box { justify: .Center }) { mut v =>
@@ -412,8 +419,8 @@ priv fn sidebar(s: State, mut v: ui.View<Msg>, muted: ui.StyleId) {
                     }
                     if !person.birth.is_empty() || !person.death.is_empty() {
                         let summary: Vec<str> = []
-                        if !person.birth.is_empty() { summary.push("Born ${person.birth}") }
-                        if !person.death.is_empty() { summary.push("Died ${person.death}") }
+                        if !person.birth.is_empty() { summary.push("Born ${nice_date(person.birth)}") }
+                        if !person.death.is_empty() { summary.push("Died ${nice_date(person.death)}") }
                         let age = shared.age_label(person.birth,person.death)
                         if !age.is_empty() { summary.push(move age) }
                         v.text("dates",std.text.join(summary," · "),muted)
@@ -448,41 +455,46 @@ priv fn canvas_size(s: State, width: f32, height: f32) -> ui.Size {
     ui.Size { w: if w < 120.0 { 120.0 } else { w }, h: if h < 100.0 { 100.0 } else { h } }
 }
 
-priv fn selected_style(mut v: ui.View<Msg>) -> ui.StyleId {
-    v.style(ui.Style { radius: 6.0, bg: .Some(ui.Color.from_rgb(0x296958,1.0)), color: .Some(ui.Color.from_rgb(0xffffff,1.0)) })
-}
+// Group labels give way first when the window narrows.
+priv fn roomy(width: f32) -> bool { width >= 1160.0 }
 
 priv fn view_controls(s: State, cam: Camera, mut v: ui.View<Msg>, muted: ui.StyleId) {
     let active = selected_style(mut v)
-    let idle = ui.StyleId.none()
-    let group = v.style(ui.Style { radius: 9.0, bg: .Some(ui.Color.from_rgb(0x1b302e,1.0)) })
+    let idle = idle_style(mut v)
+    let labels = roomy(v.width())
+    let group = v.style(ui.Style { radius: 9.0, bg: .Some(ui.Color.from_rgb(0x213632,1.0)) })
     let controls = ui.Box { w: .Hug, gap: 2.0, align: .Center, pad: ui.Insets.all(3.0), style: group }
-    let list_width: f32 = if v.width() >= 1100.0 { 164.0 } else if v.width() >= 960.0 { 115.0 } else { 62.0 }
+    let list_width: f32 = if !s.graph.listed { 36.0 } else if v.width() >= 1220.0 { 150.0 } else if v.width() >= 1100.0 { 100.0 } else { 36.0 }
     let label = if !s.graph.listed || list_width < 100.0 { "List  ⌄" } else { "${s.local.list_name}  ⌄" }
     v.row("controls",ui.Box { h: .Fixed(48.0), gap: 7.0, align: .Center, pad: ui.Insets { left: 8.0, right: 8.0 } }) { mut v =>
         v.row("views",controls) { mut v =>
-            v.text("label"," View ",muted)
+            if labels { v.text("label"," View ",muted) }
             v.button_box("treeView","Tree",.Fixed(48.0),.Fixed(30.0),if s.fan.is_empty() { active } else { idle },.ViewMode(false))
             v.button_box("fanView","Fan",.Fixed(44.0),.Fixed(30.0),if !s.fan.is_empty() { active } else { idle },.ViewMode(true))
         }
         v.row("filters",controls) { mut v =>
-            v.text("label"," Filter ",muted)
+            if labels { v.text("label"," Filter ",muted) }
             v.button_box("allView","All",.Fixed(38.0),.Fixed(30.0),if !filtered(s) { active } else { idle },.ClearFilter)
             v.button_box("bloodlineView","Bloodline",.Fixed(84.0),.Fixed(30.0),if s.graph.bloodline { active } else { idle },.Bloodline)
             v.button_box("listView",label,.Fixed(list_width+34.0),.Fixed(30.0),if s.graph.listed { active } else { idle },.Lists { page: .Choose, index: 0 })
         }
         if !s.editing {
             v.row("traces",controls) { mut v =>
-                v.text("label"," Trace ",muted)
+                if labels { v.text("label"," Trace ",muted) }
                 line_controls(s,mut v)
             }
         }
         v.space()
         v.row("zoom",controls) { mut v =>
-            v.button("out", "−", .Zoom(zoom(cam, 0.8, 0.0, 0.0)))
-            v.text("scale", "${(cam.scale * 100.0).to_u64()}%", muted)
-            v.button("in", "+", .Zoom(zoom(cam, 1.25, 0.0, 0.0)))
-            v.button("fit", "Fit", .Fit)
+            v.button_box("out", "−", .Fixed(30.0), .Fixed(30.0), idle, .Zoom(zoom(cam, 0.8, 0.0, 0.0)))
+            v.text_box("scale", "${(cam.scale * 100.0).to_u64()}%", .Fixed(42.0), .Hug, v.style(ui.Style { text_align: .Some(.Center), color: .Some(ui.Color.from_rgb(0xabc5ba,1.0)) }))
+            v.button_box("in", "+", .Fixed(30.0), .Fixed(30.0), idle, .Zoom(zoom(cam, 1.25, 0.0, 0.0)))
+            v.button_box("fit", "Fit", .Fixed(38.0), .Fixed(30.0), idle, .Fit)
+            v.button_box("center", "Center", .Fixed(62.0), .Fixed(30.0), idle, .Center)
+            if s.fan.is_empty() {
+                v.button_box("rotate", "Rotate", .Fixed(60.0), .Fixed(30.0), idle, .Rotate)
+                v.button_box("reset", "Reset", .Fixed(54.0), .Fixed(30.0), idle, .Reset)
+            }
         }
     }
 }
@@ -491,34 +503,32 @@ priv fn draw_tree(s: State, mut v: ui.View<Msg>) {
     let size = canvas_size(s, v.width(), v.height())
     let cam = view_camera(s,size)
     let muted = v.style(ui.Style { color: .Some(ui.Color.from_rgb(0xabc5ba, 1.0)) })
-    v.col("root", ui.Box { h: .Fill }) { mut v =>
-        v.row("bar", ui.Box { h: .Fixed(56.0), gap: 10.0, align: .Center, pad: ui.Insets.all(12.0) }) { mut v =>
+    v.col("root", ui.Box { h: .Fill, style: v.style(ui.Style { bg: .Some(ui.Color.from_rgb(0x182624,1.0)) }) }) { mut v =>
+        v.row("bar", ui.Box { h: .Fixed(56.0), gap: 10.0, align: .Center, pad: ui.Insets { left: 84.0, top: 12.0, right: 12.0, bottom: 12.0 } }) { mut v =>
+            // The window buttons float over the first 84 points.
             if s.gallery.logo is .Some(logo) {
                 v.image_styled("brandIcon",ui.Size { w: 32.0, h: 32.0 },logo.image,v.style(ui.Style { radius: 7.0 }))
             }
             v.text("brand", "Branchfolk", v.style(ui.Style { font: ui.Font { scale: 1.28, face: ui.FACE_SEMIBOLD } }))
-            if !s.history.is_empty() { v.button("back", "Back", .Back) }
-            v.button("home", "Home", .Focus(0))
-            v.button("center", "Center", .Center)
-            if s.fan.is_empty() {
-                v.button("reset", "Reset layout", .Reset)
-            } else { v.text("hint","Double-click a relative to recenter",muted) }
+            if !s.history.is_empty() { press(mut v,"back", "Back", .Back) }
+            press(mut v,"home", "Home", .Focus(0))
+            if !s.fan.is_empty() { v.text("hint","Double-click a relative to recenter",muted) }
             v.space()
-            if s.tree.admin && !s.editing { v.button("addPerson","+ Add person",.AddPerson("person")) }
-            v.button("find", "Find person   Ctrl K", .Find)
-            v.button("browse", "All people", .Directory)
-            if !s.panel || s.directory { v.button("details", "Details", .Details) }
+            if s.tree.admin && !s.editing { press(mut v,"addPerson","+ Add person",.AddPerson("person")) }
+            press(mut v,"find", "Find person   ⌘K", .Find)
+            press(mut v,"browse", "All people", .Directory)
+            if !s.panel || s.directory { press(mut v,"details", "Details", .Details) }
         }
         v.row("body", ui.Box { h: .Fixed(size.h) }) { mut v =>
             viewer(s, cam, size, mut v)
             if s.panel { sidebar(s, mut v, muted) }
         }
         view_controls(s,cam,mut v,muted)
-        v.row("footer", ui.Box { h: .Fixed(36.0), gap: 8.0, align: .Center, pad: ui.Insets.all(4.0) }) { mut v =>
+        v.row("footer", ui.Box { h: .Fixed(36.0), gap: 8.0, align: .Center, pad: ui.Insets { left: 12.0, top: 4.0, right: 12.0, bottom: 4.0 } }) { mut v =>
             if s.graph.listed { v.text("filterName","List: ${s.local.list_name}",muted) }
-            if s.fan.is_empty() { v.text("count", "${s.graph.ids.len()} on canvas", muted) }
+            if s.fan.is_empty() { v.text("count", if s.graph.ids.len() == s.tree.people.len() { "${s.tree.people.len()} people" } else { "Showing ${s.graph.ids.len()} of ${s.tree.people.len()} people" }, muted) }
             else { v.text("count","Family fan",muted) }
-            if s.connection.account.is_empty() { v.button("trees","Trees",.Manage) }
+            if s.connection.account.is_empty() { press(mut v,"trees","Trees",.Manage) }
             connection_bar(s.connection, s.picker.busy, mut v, muted)
             if !s.auto_sync.notice.is_empty() { v.text("autoNotice",s.auto_sync.notice,muted) }
             if !s.local.copy.is_empty() {
@@ -526,7 +536,7 @@ priv fn draw_tree(s: State, mut v: ui.View<Msg>) {
                 v.text("copy","${s.local.title}  ·  ${s.local.pending} pending",muted)
             } else if !s.local.id.is_empty() {
                 v.space()
-                v.text("local", "Saved locally  ·  ${s.local.pending} pending  ·  Offline", muted)
+                v.text("local", if s.local.pending == 0 { "Saved on this Mac" } else { "Saved on this Mac  ·  ${s.local.pending} not synced" }, muted)
             }
             if s.tree.unresolved > 0 { v.text("warning", "${s.tree.unresolved} unresolved links", muted) }
         }

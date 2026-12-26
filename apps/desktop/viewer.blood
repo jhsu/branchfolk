@@ -49,9 +49,10 @@ priv fn connections(s: State, cam: Camera, size: ui.Size, mut v: ui.View<Msg>) {
         if a.x < -16.0 || a.y < 0.0 || a.x > size.w+16.0 || a.y > size.h+16.0 { continue }
         let d = std.num.clamp(8.0*cam.scale,3.5,13.0)
         for sign in [-1.0f32,1.0f32] {
+            let side = s.graph.sideways
             let arrow = Edge {
-                a: ui.canvas.Pt.new(a.x+sign*d*0.65,a.y-d-1.0)
-                b: ui.canvas.Pt.new(a.x,a.y-1.0)
+                a: if side { ui.canvas.Pt.new(a.x-d-1.0,a.y+sign*d*0.65) } else { ui.canvas.Pt.new(a.x+sign*d*0.65,a.y-d-1.0) }
+                b: if side { ui.canvas.Pt.new(a.x-1.0,a.y) } else { ui.canvas.Pt.new(a.x,a.y-1.0) }
                 highlighted: highlighted
                 active: active
             }
@@ -91,14 +92,16 @@ priv fn paint_cards(s: State, cam: Camera, size: ui.Size, mut v: ui.View<Msg>) {
         let .Some(p) = s.tree.people.get_view(id) else { continue }
         let inset: f32 = if portrait(s, id).is_some() { 70.0 } else { 14.0 }
         let x = r.x + inset * z
+        // Without dates, the name sits in the middle of the card.
+        let top: f32 = if p.birth.is_empty() && p.death.is_empty() { 23.0 } else { 10.0 }
         let _ = v.paint_text(p.name, ui.PaintText {
-            at: ui.Rect.new(x, r.y + 10.0 * z, r.w - (inset + 14.0) * z, 26.0 * z)
+            at: ui.Rect.new(x, r.y + top * z, r.w - (inset + 14.0) * z, 26.0 * z)
             color: ui.Color.from_rgb(0xf0f7ef, 1.0)
             font: ui.Font { size_pt: 16.0 * z, face: ui.FACE_SEMIBOLD }
         })
         let dates = if !p.death.is_empty() {
-            "${p.birth}  –  ${p.death}"
-        } else if !p.birth.is_empty() { "Born ${p.birth}" } else { p.id.clone() }
+            "${nice_date(p.birth)}  –  ${nice_date(p.death)}"
+        } else if !p.birth.is_empty() { "Born ${nice_date(p.birth)}" } else { "" }
         let _ = v.paint_text(dates, ui.PaintText {
             at: ui.Rect.new(x, r.y + 38.0 * z, r.w - (inset + 14.0) * z, 22.0 * z)
             color: ui.Color.from_rgb(0xb7d5ca, 1.0)

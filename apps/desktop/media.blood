@@ -30,7 +30,7 @@ priv fn media_panel(s: State, p: shared.Person, mut v: ui.View<Msg>, muted: ui.S
                 v.text("blocked$i-$j", "Unavailable: ${f.reference}", muted)
             } else if s.tree.bundled && f.content.is_empty() {
                 if s.local.copy.is_empty() { v.text("absent$i-$j", "Missing from GEDZIP: ${f.path}", muted) }
-                else { v.button("download$i-$j","Download and open",.OpenMedia { object: a.object, file: j }) }
+                else { press(mut v,"download$i-$j","Download and open",.OpenMedia { object: a.object, file: j }) }
             } else {
                 v.button_box("open$i-$j", "Open   ·   $meta   ${a.context}", .Fill, .Fixed(34.0), v.style(ui.Style {
                     radius: 7.0, bg: .Some(ui.Color.from_rgb(0x28634f, 1.0)), hover_bg: .Some(ui.Color.from_rgb(0x357c64, 1.0))

@@ -6,8 +6,8 @@ priv struct Route {
     points: Vec<ui.canvas.Pt>
 }
 
-priv const CLEAR_X: f32 = CARD_W*0.5+10.0
-priv const CLEAR_Y: f32 = CARD_H*0.5+10.0
+priv fn clear_x(n: Node) -> f32 { n.w*0.5+10.0 }
+priv fn clear_y(n: Node) -> f32 { n.h*0.5+10.0 }
 
 priv struct Span {
     left: f32
@@ -85,10 +85,10 @@ priv fn assign_ports(mut g: Graph) {
             if !ports.contains(key) { ports.insert(move key,ports.len()) }
         }
         let count = ports.len().to_f32()
-        let spacing = std.num.min(32.0,160.0/count)
+        let gap = if g.sideways { std.num.min(16.0,48.0/count) } else { std.num.min(32.0,160.0/count) }
         for child in children {
             let index = ports.lookup(g.links[child.id].family) ?? 0
-            g.links[id].ports.insert(child.id,(index.to_f32()-(count-1.0)*0.5)*spacing)
+            g.links[id].ports.insert(child.id,(index.to_f32()-(count-1.0)*0.5)*gap)
         }
     }
 }
@@ -99,8 +99,8 @@ priv fn unobstructed(a: ui.canvas.Pt, b: ui.canvas.Pt, boxes: Vec<Node>) -> bool
     let top = std.num.min(a.y,b.y)
     let bottom = std.num.max(a.y,b.y)
     for n in boxes {
-        if left < n.x+CLEAR_X && right > n.x-CLEAR_X &&
-            top < n.y+CLEAR_Y && bottom > n.y-CLEAR_Y { return false }
+        if left < n.x+clear_x(n) && right > n.x-clear_x(n) &&
+            top < n.y+clear_y(n) && bottom > n.y-clear_y(n) { return false }
     }
     true
 }
@@ -128,8 +128,8 @@ priv fn detour(a: ui.canvas.Pt, b: ui.canvas.Pt, boxes: Vec<Node>) -> Vec<ui.can
     let left = a.x
     let right = a.x
     for n in boxes {
-        left = std.num.min(left,n.x-CLEAR_X)
-        right = std.num.max(right,n.x+CLEAR_X)
+        left = std.num.min(left,n.x-clear_x(n))
+        right = std.num.max(right,n.x+clear_x(n))
     }
     let closer = (a.x-left).abs()+(b.x-left).abs() <= (a.x-right).abs()+(b.x-right).abs()
     for first in [true,false] {
@@ -141,10 +141,10 @@ priv fn detour(a: ui.canvas.Pt, b: ui.canvas.Pt, boxes: Vec<Node>) -> Vec<ui.can
     let xs: Vec<f32> = [a.x,b.x]
     let ys: Vec<f32> = [a.y,b.y]
     for n in boxes {
-        xs.push(n.x-CLEAR_X)
-        xs.push(n.x+CLEAR_X)
-        ys.push(n.y-CLEAR_Y)
-        ys.push(n.y+CLEAR_Y)
+        xs.push(n.x-clear_x(n))
+        xs.push(n.x+clear_x(n))
+        ys.push(n.y-clear_y(n))
+        ys.push(n.y+clear_y(n))
     }
     let x = coordinates(mut xs)
     let y = coordinates(mut ys)
@@ -188,8 +188,10 @@ priv fn detour(a: ui.canvas.Pt, b: ui.canvas.Pt, boxes: Vec<Node>) -> Vec<ui.can
     path
 }
 
-priv fn slide_port(mut tip: ui.canvas.Pt, center: f32, dy: f32, others: Vec<Node>) -> bool {
-    let offsets: [f32;6] = [tip.x-center,0.0,-40.0,40.0,-80.0,80.0]
+priv fn slide_port(mut tip: ui.canvas.Pt, center: f32, width: f32, dy: f32, others: Vec<Node>) -> bool {
+    // Every offset stays on the card edge, including the narrow side of a card.
+    let step: f32 = if width < CARD_W { 14.0 } else { 40.0 }
+    let offsets: [f32;6] = [tip.x-center,0.0,-step,step,-2.0*step,2.0*step]
     for offset in offsets {
         tip.x = center+offset
         if unobstructed(tip,ui.canvas.Pt.new(tip.x,tip.y+dy),others) { return true }
@@ -200,8 +202,8 @@ priv fn slide_port(mut tip: ui.canvas.Pt, center: f32, dy: f32, others: Vec<Node
 priv fn connector(g: Graph, from: u64, to: u64, port: f32, moved: Vec<Node>) -> Vec<ui.canvas.Pt> {
     let parent = g.nodes[from]
     let child = g.nodes[to]
-    let start = ui.canvas.Pt.new(parent.x+port,parent.y+CARD_H*0.5)
-    let end = ui.canvas.Pt.new(child.x,child.y-CARD_H*0.5)
+    let start = ui.canvas.Pt.new(parent.x+port,parent.y+parent.h*0.5)
+    let end = ui.canvas.Pt.new(child.x,child.y-child.h*0.5)
     let a = ui.canvas.Pt.new(start.x,start.y+16.0)
     let b = ui.canvas.Pt.new(end.x,end.y-16.0)
     let mid = (start.y+end.y)*0.5+child.lane
@@ -218,13 +220,13 @@ priv fn connector(g: Graph, from: u64, to: u64, port: f32, moved: Vec<Node>) -> 
     let other_end: Vec<Node> = []
     for id in g.ids {
         let n = g.nodes[id]
-        if n.x < std.num.min(parent.x,child.x)-2.0*CARD_W || n.x > std.num.max(parent.x,child.x)+2.0*CARD_W ||
-            n.y < std.num.min(parent.y,child.y)-ROW-CARD_H || n.y > std.num.max(parent.y,child.y)+ROW+CARD_H { continue }
+        if n.x < std.num.min(parent.x,child.x)-2.0*parent.w || n.x > std.num.max(parent.x,child.x)+2.0*parent.w ||
+            n.y < std.num.min(parent.y,child.y)-GUTTER-2.0*parent.h || n.y > std.num.max(parent.y,child.y)+GUTTER+2.0*parent.h { continue }
         boxes.push(n)
         if id != from { other_start.push(n) }
         if id != to { other_end.push(n) }
     }
-    if !slide_port(mut start,parent.x,16.0,other_start) || !slide_port(mut end,child.x,-16.0,other_end) { return [] }
+    if !slide_port(mut start,parent.x,parent.w,16.0,other_start) || !slide_port(mut end,child.x,child.w,-16.0,other_end) { return [] }
     a.x = start.x
     b.x = end.x
     l.x = a.x
@@ -252,14 +254,17 @@ priv fn connector(g: Graph, from: u64, to: u64, port: f32, moved: Vec<Node>) -> 
 }
 
 priv fn reroute(mut g: Graph) {
+    if g.sideways { flip(mut g) }
     let moved: Vec<Node> = []
     for id in g.ids { if g.nodes[id].moved { moved.push(g.nodes[id]) } }
     let paths: Vec<Route> = []
     for id in g.ids {
         for parent in g.links[id].parents {
             let points = connector(g,parent,id,g.links[parent].ports.lookup(id) ?? 0.0,moved)
+            if g.sideways { for pt in mut points { pt = ui.canvas.Pt.new(pt.y,pt.x) } }
             if !points.is_empty() { paths.push(Route { parent: parent, child: id, points: move points }) }
         }
     }
+    if g.sideways { flip(mut g) }
     g.paths = move paths
 }

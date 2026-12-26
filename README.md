@@ -92,7 +92,9 @@ See [Desktop distribution](#desktop-distribution) for signed releases.
 - Drag the background to pan, drag a card to reposition it, and scroll to zoom
   around the pointer. Select a card for the person's profile.
 - **Fit tree** shows the connected family. **Center** returns to the selected
-  person at reading size. **Reset layout** restores automatic card positions.
+  person at reading size. **Reset** restores automatic card positions.
+  On desktop, **Rotate** switches the tree between top-to-bottom and
+  left-to-right. It also restores automatic card positions.
 - **All people** searches by name or record ID across disconnected branches.
   Switching branches resets the layout. Manual changes are temporary.
 

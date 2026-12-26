@@ -8,7 +8,7 @@ priv fn field_pair(mut v: ui.View<Msg>, key: str, a: str, left: str, first: Deta
             v.text("label",a,muted)
             v.row("date",ui.Box { gap: 6.0, align: .Center }) { mut v =>
                 v.field("field",a,left,ui.FieldSpec {}) { move text => .Draft { field: first, value: move text } }
-                v.button("calendar","Calendar…",.ChooseDate { field: first, initial: left.clone() })
+                press(mut v,"calendar","Calendar…",.ChooseDate { field: first, initial: left.clone() })
             }
         }
         v.col("b",ui.Box { gap: 6.0 }) { mut v => detail_field(mut v,"field",b,right,second,muted) }
@@ -86,7 +86,7 @@ priv fn editor_view(s: State, mut v: ui.View<Msg>) {
     let panel = v.style(ui.Style { radius: 16.0, bg: .Some(ui.Color.from_rgb(0x1d2c2b,1.0)), border_w: 1.0, border: .Some(ui.Color.from_rgb(0x48625b,1.0)) })
     let muted = v.style(ui.Style { color: .Some(ui.Color.from_rgb(0xabc5ba,1.0)) })
     let primary = v.style(ui.Style { radius: 8.0, bg: .Some(ui.Color.from_rgb(0x28634f,1.0)), hover_bg: .Some(ui.Color.from_rgb(0x357c64,1.0)) })
-    let plain = v.style(ui.Style { radius: 8.0, hover_bg: .Some(ui.Color.from_rgb(0x29443d,1.0)) })
+    let plain = v.style(ui.Style { radius: 8.0, bg: .Some(ui.Color.from_rgb(0x263b37,1.0)), hover_bg: .Some(ui.Color.from_rgb(0x29443d,1.0)) })
     let person = s.tree.people[s.focus]
     let title = if s.adding.is_empty() { person.name.clone() } else if s.adding == "person" { "New person" } else { "New ${s.adding} of ${person.name}" }
     let current = if s.form.name == "Name" { "Names" } else if s.form.name == "Event" { "Events" } else { s.form.name.clone() }
@@ -118,8 +118,8 @@ priv fn editor_view(s: State, mut v: ui.View<Msg>) {
                 if s.discarding {
                     v.text("ask","Discard your unsaved changes?",v.style(ui.Style { color: .Some(ui.Color.from_rgb(0xffda8f,1.0)) }))
                     v.space()
-                    v.button("keep","Keep editing",.KeepEditing)
-                    v.button("discard","Discard",.Discard)
+                    press(mut v,"keep","Keep editing",.KeepEditing)
+                    press(mut v,"discard","Discard",.Discard)
                     return
                 }
                 if !s.edit_error.is_empty() { v.text("error",s.edit_error,v.style(ui.Style { color: .Some(ui.Color.from_rgb(0xffb4a0,1.0)) })) }

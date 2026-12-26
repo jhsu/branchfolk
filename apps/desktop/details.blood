@@ -57,6 +57,7 @@ priv fn profile_controls(s: State, p: shared.Person, mut v: ui.View<Msg>, muted:
         return
     }
     let primary = v.style(ui.Style {
+        text_align: .Some(.Center)
         radius: 8.0, bg: .Some(ui.Color.from_rgb(0x28634f, 1.0)), hover_bg: .Some(ui.Color.from_rgb(0x357c64, 1.0))
     })
     let role = if s.tree.admin { "Admin" } else { "Can edit" }
@@ -67,7 +68,7 @@ priv fn profile_controls(s: State, p: shared.Person, mut v: ui.View<Msg>, muted:
         for pair in [["Parent","Partner"],["Sibling","Child"]] {
             v.row(pair[0],ui.Box { gap: 8.0 }) { mut v =>
                 for kind in pair {
-                    v.button_box(kind,"+ $kind",.Fixed(126.0),.Fixed(32.0),ui.StyleId.none(),.AddPerson(std.text.lower(kind)))
+                    v.button_box(kind,"+ $kind",.Fixed(126.0),.Fixed(32.0),soft_style(mut v),.AddPerson(std.text.lower(kind)))
                 }
             }
         }

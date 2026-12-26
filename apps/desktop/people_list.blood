@@ -49,21 +49,21 @@ priv fn list_manager(s: State, mut v: ui.View<Msg>) {
     }
     let height = if choose { std.num.min(360.0,114.0+s.local.lists.len().to_f32()*40.0) } else { 510.0 }
     let h = std.num.min(height,v.height()-110.0)
-    v.col("listShade",ui.Box { h: .Fill, align: if choose { .Start } else { .Center }, style: shade, pad: if choose { ui.Insets { left: 300.0, bottom: 84.0 } } else { ui.Insets.all(16.0) } }) { mut v =>
+    v.col("listShade",ui.Box { h: .Fill, align: if choose { .Start } else { .Center }, style: shade, pad: if choose { ui.Insets { left: if roomy(v.width()) { 300.0 } else { 216.0 }, bottom: 84.0 } } else { ui.Insets.all(16.0) } }) { mut v =>
         v.key(.Escape,ui.Mods {},.Lists { page: .Closed, index: 0 })
         v.space()
         v.col("lists",ui.Box { w: .Fixed(if choose { 296.0 } else { 460.0 }), h: .Fixed(h), gap: 10.0, pad: ui.Insets.all(14.0), style: panel }) { mut v =>
             v.row("heading",ui.Box { align: .Center, gap: 8.0 }) { mut v =>
-                if page is .Edit { v.button("back","‹ Lists",.Lists { page: .Manage, index: 0 }) }
+                if page is .Edit { press(mut v,"back","‹ Lists",.Lists { page: .Manage, index: 0 }) }
                 v.text_box("title",title,.Fill,.Hug,v.style(ui.Style { font: ui.Font { face: ui.FACE_SEMIBOLD, size_pt: 16.0 } }))
-                v.button("done","Done",.Lists { page: .Closed, index: 0 })
+                press(mut v,"done","Done",.Lists { page: .Closed, index: 0 })
             }
             if !s.list_error.is_empty() { v.text_box("error",s.list_error,.Fill,.Hug,muted) }
             if !choose {
                 v.row("name",ui.Box { gap: 8.0 }) { mut v =>
                     v.field("input","List name",s.list_input,ui.FieldSpec {}) { move text => .ListName(move text) }
-                    if page is .Edit { v.button("rename","Rename",.ListAction(.Rename)) }
-                    else { v.button("create",if page is .Add(_) { "Create & add" } else { "Create list" },.ListAction(.Create)) }
+                    if page is .Edit { press(mut v,"rename","Rename",.ListAction(.Rename)) }
+                    else { press(mut v,"create",if page is .Add(_) { "Create & add" } else { "Create list" },.ListAction(.Create)) }
                 }
             }
             if page is .Edit { list_editor(s,mut v,muted); return }
@@ -73,19 +73,19 @@ priv fn list_manager(s: State, mut v: ui.View<Msg>) {
                     let label = "${item.name}  ·  ${item.people.len()}"
                     if choose {
                         let action: Msg = if item.people.is_empty() { .Lists { page: .Edit, index: i } } else { .ListAction(.Select(i)) }
-                        v.button_box("list$i",label,.Fill,.Fixed(34.0),if s.graph.listed && item.key == s.local.list_key { selected_style(mut v) } else { ui.StyleId.none() },move action)
+                        v.button_box("list$i",label,.Fill,.Fixed(34.0),if s.graph.listed && item.key == s.local.list_key { selected_style(mut v) } else { row_style(mut v) },move action)
                     } else {
                         v.row("list$i",ui.Box { gap: 8.0, align: .Center }) { mut v =>
                             v.text_box("name",label,.Fill,.Hug,muted)
                             if page is .Add(person) {
                                 if item.people.contains(person) { v.text("added","Added",muted) }
-                                else { v.button("add","Add",.ListAction(.Add { index: i, person: person })) }
-                            } else { v.button("edit","Edit",.Lists { page: .Edit, index: i }) }
+                                else { press(mut v,"add","Add",.ListAction(.Add { index: i, person: person })) }
+                            } else { press(mut v,"edit","Edit",.Lists { page: .Edit, index: i }) }
                         }
                     }
                 }
             }
-            if choose { v.button("manage","Manage lists…",.Lists { page: .Manage, index: 0 }) }
+            if choose { press(mut v,"manage","Manage lists…",.Lists { page: .Manage, index: 0 }) }
         }
         if !choose { v.space() }
     }
@@ -99,7 +99,7 @@ priv fn list_editor(s: State, mut v: ui.View<Msg>, muted: ui.StyleId) {
     v.row("summary",ui.Box { align: .Center }) { mut v =>
         v.text("count","${item.people.len()} members",muted)
         v.space()
-        if !item.people.is_empty() { v.button("apply","Apply list filter",.ListAction(.Select(index))) }
+        if !item.people.is_empty() { press(mut v,"apply","Apply list filter",.ListAction(.Select(index))) }
     }
     let searching = !search.query.trim().is_empty()
     let total = if searching { search.results.len() } else { item.people.len() }
@@ -111,9 +111,9 @@ priv fn list_editor(s: State, mut v: ui.View<Msg>, muted: ui.StyleId) {
     let end = std.num.min(start+30,total)
     if total > 30 {
         v.row("pages",ui.Box { gap: 8.0, align: .Center }) { mut v =>
-            if start > 0 { v.button("prev","Previous",.ListPage(start-30)) }
+            if start > 0 { press(mut v,"prev","Previous",.ListPage(start-30)) }
             v.text("range","${start+1} – $end of $total",muted)
-            if end < total { v.button("next","Next",.ListPage(end)) }
+            if end < total { press(mut v,"next","Next",.ListPage(end)) }
         }
     }
     v.scroll("people$start",ui.Box { h: .Fill, gap: 6.0 }) { mut v =>
@@ -121,8 +121,8 @@ priv fn list_editor(s: State, mut v: ui.View<Msg>, muted: ui.StyleId) {
             let i = if searching { search.results[j] } else { item.people[j] }
             let person = s.tree.people[i]
             v.row("person$i",ui.Box { gap: 8.0, align: .Center }) { mut v =>
-                v.text_box("name","${person.name}  ·  ${person.birth} ${person.id}",.Fill,.Hug,muted)
-                v.button("membership",if item.people.contains(i) { "Remove" } else { "Add" },.Member(i))
+                v.text_box("name","${person.name}  ·  ${nice_date(person.birth)} ${person.id}",.Fill,.Hug,muted)
+                press(mut v,"membership",if item.people.contains(i) { "Remove" } else { "Add" },.Member(i))
             }
         }
     }
@@ -223,7 +223,7 @@ priv fn show_list(mut s: State) {
         return
     }
     begin_filter(mut s)
-    let g = Graph { listed: true }
+    let g = Graph { listed: true, sideways: s.sideways }
     for _ in s.tree.people { g.nodes.push(Node {}) }
     for i in s.local.members { enqueue(mut g,i,0) }
     arrange(mut g,s.tree,false,false)

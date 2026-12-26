@@ -10,6 +10,7 @@ priv fn replace_tree(mut s: State, move fresh: State) {
         if photo_at(s.gallery,k) is .Some(photo) { fresh.release.push(photo.image) }
     }
     for image in s.release { fresh.release.push(image) }
+    if s.sideways { rotate(mut fresh); if !fresh.graph.ids.is_empty() { open_branch(mut fresh) } }
     s = move fresh
 }
 

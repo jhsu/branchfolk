@@ -10,14 +10,17 @@ priv fn trace(mut s: State) {
         let level = s.generations.lookup(parent) ?? 0
         s.generations.insert(id,level-1)
     }
-    if !isolated(s) { return }
-    let g = Graph {}
+    let .Some(prior) = s.before_trace else { return }
+    let g = Graph { sideways: s.sideways, traced: true, listed: prior.listed, bloodline: prior.bloodline }
     for _ in s.tree.people { g.nodes.push(Node {}) }
     enqueue(mut g,s.focus,0)
-    for id in s.line.ancestors { enqueue(mut g,id,s.generations.lookup(id) ?? 0) }
-    for id in s.line.descendants { enqueue(mut g,id,s.generations.lookup(id) ?? 0) }
+    for id in s.generations.keys_view() {
+        if (prior.listed || prior.bloodline) && !prior.nodes[id].placed { continue }
+        enqueue(mut g,id,s.generations.lookup(id) ?? 0)
+    }
     arrange(mut g,s.tree,true,s.maternal)
     s.graph = move g
+    if !s.fan.is_empty() { root_fan(mut s,s.focus) }
     s.camera = .None
 }
 
@@ -30,7 +33,7 @@ priv fn save_graph(mut s: State) {
 priv fn restore_graph(mut s: State) {
     s.graph = std.mem.take(mut s.original_graph).unwrap_or(Graph {})
     s.camera = s.original_camera
-    if !s.graph.nodes[s.focus].placed { s.graph = layout(s.tree,s.focus) }
+    if !s.graph.nodes[s.focus].placed { s.graph = layout(s.tree,s.focus,s.sideways) }
     if s.focus != s.original_focus { center(mut s) }
 }
 
@@ -38,13 +41,13 @@ priv fn filtered(s: State) -> bool {
     s.graph.bloodline || s.graph.listed
 }
 
-// The full layout is saved either for a filter or for a trace in isolation.
 priv fn isolated(s: State) -> bool {
-    !filtered(s) && s.original_graph.is_some()
+    s.graph.traced
 }
 
 priv fn clear_filter(mut s: State) {
     if !filtered(s) { return }
+    if isolated(s) { toggle_others(mut s) }
     restore_graph(mut s)
     if !s.fan.is_empty() {
         s.tree_camera = s.camera
@@ -54,26 +57,33 @@ priv fn clear_filter(mut s: State) {
 }
 
 priv fn begin_filter(mut s: State) {
+    if isolated(s) { toggle_others(mut s) }
     if filtered(s) { return }
-    if isolated(s) { restore_graph(mut s) }
     if !s.fan.is_empty() { s.camera = s.tree_camera }
     save_graph(mut s)
 }
 
 priv fn show_bloodline(mut s: State) {
     begin_filter(mut s)
-    s.graph = bloodline(s.tree,s.focus)
+    s.graph = bloodline(s.tree,s.focus,s.sideways)
     if !s.generations.is_empty() { trace(mut s) }
     if !s.fan.is_empty() { s.tree_camera = .None; root_fan(mut s,s.focus) }
     else { open_branch(mut s) }
 }
 
 priv fn toggle_others(mut s: State) {
-    if s.generations.is_empty() || filtered(s) || !s.fan.is_empty() { return }
-    if s.original_graph is .Some(_) {
-        restore_graph(mut s)
+    if s.generations.is_empty() { return }
+    if isolated(s) {
+        s.graph = std.mem.take(mut s.before_trace).unwrap_or(Graph {})
+        if !s.fan.is_empty() { root_fan(mut s,s.focus) }
+        s.camera = s.trace_camera
+        if s.focus != s.trace_focus {
+            if s.fan.is_empty() { center(mut s) } else { s.camera = .None }
+        }
     } else {
-        save_graph(mut s)
+        s.before_trace = .Some(std.mem.replace(mut s.graph,Graph {}))
+        s.trace_camera = s.camera
+        s.trace_focus = s.focus
         trace(mut s)
     }
 }
@@ -106,40 +116,53 @@ priv fn line_controls(s: State, mut v: ui.View<Msg>) {
     let active = !s.generations.is_empty()
     let accent = ui.Color.from_rgb(if s.maternal { 0xdac0ff } else { 0xffce75 },1.0)
     let bg = ui.Color.from_rgb(if s.maternal { 0x45335c } else { 0x46391f },1.0)
-    let style = v.style(ui.Style { radius: 6.0, color: .Some(accent), bg: .Some(bg) })
-    v.button_box("off","Off",.Fixed(40.0),.Fixed(30.0),if !active { selected_style(mut v) } else { ui.StyleId.none() },.StopLine)
-    v.button_box("line","Paternal",.Fixed(74.0),.Fixed(30.0),if active && !s.maternal { style } else { ui.StyleId.none() },.Line)
-    v.button_box("maternal","Maternal",.Fixed(78.0),.Fixed(30.0),if active && s.maternal { style } else { ui.StyleId.none() },.Maternal)
-    if !active || filtered(s) || !s.fan.is_empty() { return }
+    let style = v.style(ui.Style { radius: 6.0, text_align: .Some(.Center), color: .Some(accent), bg: .Some(bg) })
+    v.button_box("off","Off",.Fixed(40.0),.Fixed(30.0),if !active { selected_style(mut v) } else { idle_style(mut v) },.StopLine)
+    v.button_box("line","Paternal",.Fixed(74.0),.Fixed(30.0),if active && !s.maternal { style } else { idle_style(mut v) },.Line)
+    v.button_box("maternal","Maternal",.Fixed(78.0),.Fixed(30.0),if active && s.maternal { style } else { idle_style(mut v) },.Maternal)
     let hidden = isolated(s)
-    v.system_symbol_styled("others",if hidden { "eye.slash" } else { "eye" },32.0,17.0,5,.Color { color: accent },style)
-    v.on_click(.Visibility)
+    v.system_symbol_styled("others",if hidden { "eye.slash" } else { "eye" },32.0,17.0,5,.Color { color: if active { accent } else { ui.Color.from_rgb(0x78918a,1.0) } },if hidden { style } else { idle_style(mut v) })
+    if active { v.on_click(.Visibility) }
+}
+
+priv fn line_row(s: State, id: u64, mut v: ui.View<Msg>, muted: ui.StyleId) {
+    let person = s.tree.people[id]
+    let level = s.generations.lookup(id) ?? 0
+    let mark = if level > 0 && person.role_only { " *" } else { "" }
+    v.row("line$id",ui.Box { gap: 8.0, align: .Center }) { mut v =>
+        v.text_box("relation",relation(level,s.maternal),.Fixed(100.0),.Hug,muted)
+        v.button_box("person","${person.name}$mark",.Fill,.Fixed(34.0),row_style(mut v),.Focus(id))
+    }
 }
 
 priv fn line_panel(s: State, mut v: ui.View<Msg>, muted: ui.StyleId) {
-    v.text("lineTitle",if s.maternal { "Maternal line" } else { "Paternal line" },v.style(ui.Style { font: ui.Font { scale: 1.35 } }))
-    v.text("basis",if s.maternal { "GEDCOM links · mtDNA unverified" } else { "GEDCOM links · Y-DNA unverified" },muted)
-    if !filtered(s) && s.fan.is_empty() {
-        v.button("visibility",if isolated(s) { "Show other relatives" } else { "Hide other relatives" },.Visibility)
+    let heading = v.style(ui.Style { font: ui.Font { face: ui.FACE_SEMIBOLD, size_pt: 14.0 } })
+    let small = v.style(ui.Style { color: .Some(ui.Color.from_rgb(0xabc5ba,1.0)), font: ui.Font { size_pt: 12.0 } })
+    let accent = ui.Color.from_rgb(if s.maternal { 0xdac0ff } else { 0xffce75 },1.0)
+    v.col("summary",ui.Box { gap: 4.0 }) { mut v =>
+        v.text("lineTitle",if s.maternal { "Maternal line" } else { "Paternal line" },v.style(ui.Style { color: .Some(accent), font: ui.Font { face: ui.FACE_SEMIBOLD, size_pt: 15.0 } }))
+        v.text_box("basis",if s.maternal { "Follows recorded mothers, not DNA." } else { "Follows recorded fathers, not DNA." },.Fill,.Hug,small)
     }
-    v.button("exitLine","Stop tracing",.StopLine)
-    let up = if s.maternal { "MATERNAL" } else { "PATERNAL" }
-    v.text("ancestors","$up ANCESTORS   ·   ${s.line.ancestors.len()}",muted)
+    v.row("lineActions",ui.Box { gap: 8.0 }) { mut v =>
+        press(mut v,"visibility",if isolated(s) { "Show others" } else { "Show only this line" },.Visibility)
+        press(mut v,"exitLine","Stop tracing",.StopLine)
+    }
+    v.text("ancestors","Ancestors  ·  ${s.line.ancestors.len()}",heading)
     if s.line.ancestors.is_empty() { v.text("missing",if s.maternal { "No clear mother link" } else { "No clear father link" },muted) }
-    for i in 0..s.line.ancestors.len() {
-        let id = s.line.ancestors[i]
-        let name = s.tree.people[id].name.clone()
-        let mark = if s.tree.people[id].role_only { " *" } else { "" }
-        v.button_box("father$id","${i+1}   $name$mark",.Fill,.Fixed(36.0),ui.StyleId.none(),.Focus(id))
+    let inferred = false
+    v.col("up",ui.Box { gap: 6.0 }) { mut v =>
+        for id in s.line.ancestors {
+            if s.tree.people[id].role_only { inferred = true }
+            line_row(s,id,mut v,small)
+        }
     }
     if s.line.cycle { v.text("cycle","Stopped at a repeated person.",muted) }
-    v.text("descendants","$up DESCENDANTS   ·   ${s.line.descendants.len()}",muted)
-    if s.line.descendants.is_empty() { v.text("empty","No descendants on this line",muted) }
-    for id in s.line.descendants {
-        let depth = -(s.generations.lookup(id) ?? 0)
-        v.button_box("son$id","$depth   ${s.tree.people[id].name}",.Fill,.Fixed(36.0),ui.StyleId.none(),.Focus(id))
+    if inferred {
+        v.text_box("inferred",if s.maternal { "* Listed as wife in the family record; sex not recorded." } else { "* Listed as husband in the family record; sex not recorded." },.Fill,.Hug,small)
     }
-    v.text("guide","Numbers show generations away.",muted)
-    v.text("guide2",if s.maternal { "* Mother inferred from WIFE role." } else { "* Father inferred from HUSB role." },muted)
-    v.text("guide3",if s.maternal { "Each step follows a mother–child link." } else { "Each step follows a father–child link." },muted)
+    v.text("descendants","Descendants  ·  ${s.line.descendants.len()}",heading)
+    if s.line.descendants.is_empty() { v.text("empty","No descendants on this line",muted) }
+    v.col("down",ui.Box { gap: 6.0 }) { mut v =>
+        for id in s.line.descendants { line_row(s,id,mut v,small) }
+    }
 }

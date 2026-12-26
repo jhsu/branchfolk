@@ -1,0 +1,36 @@
+namespace desktop
+
+test "coded dates read naturally and keep the family's own words" {
+    assert nice_date("13 MAR 1881") == "13 Mar 1881"
+    assert nice_date("BET 1900 AND 1910") == "between 1900 and 1910"
+    assert nice_date("ABT 1890 (MAY be earlier)") == "about 1890 (MAY be earlier)"
+    assert nice_date("") == ""
+}
+
+test "trace rows name the relationship" {
+    assert relation(1,false) == "Father"
+    assert relation(3,true) == "Great-grandmother"
+    assert relation(5,false) == "5 generations up"
+    assert relation(-2,false) == "Grandchild"
+    assert relation(-4,true) == "4 generations down"
+}
+
+test "header clears the window buttons and controls fit a small window" {
+    let s = initial(sample())
+    s.panel = true
+    s.graph.listed = true
+    s.local.list_name = "Cousins"
+    s.generations.insert(0,0)
+    for width in [1000.0f32,1100.0f32,1220.0f32] {
+        let sh = ui.Window.headless(.Dark)
+        let w = ui.Scene.open<Msg>(512,width,720.0)
+        w.prefer(.Instant)
+        let _ = w.step_with(s,mut sh,ui.OutlineText {},draw)
+        let root = ui.key("window").child("root")
+        let .Some(brand) = w.rect_of(root.child("bar").child("brand")) else { assert false; return }
+        assert brand.x >= 78.0
+        let .Some(traces) = w.rect_of(root.child("controls").child("traces")) else { assert false; return }
+        let .Some(zoom) = w.rect_of(root.child("controls").child("zoom")) else { assert false; return }
+        assert traces.x + traces.w <= zoom.x && zoom.x + zoom.w <= width
+    }
+}

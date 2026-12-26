@@ -11,9 +11,29 @@ priv struct Node {
     level: i64 = 0
     x: f32 = 0.0
     y: f32 = 0.0
+    w: f32 = CARD_W
+    h: f32 = CARD_H
+}
+
+// Layout and routing always run with generations as rows. A sideways graph
+// swaps axes around that work, so its stored positions match the screen.
+priv fn flip(mut g: Graph) {
+    for id in g.ids {
+        let n = g.nodes[id]
+        g.nodes[id].x = n.y
+        g.nodes[id].y = n.x
+        g.nodes[id].w = n.h
+        g.nodes[id].h = n.w
+    }
+}
+
+priv fn spacing(g: Graph) -> f32 {
+    if g.sideways { CARD_H + 24.0 } else { CARD_W + 32.0 }
 }
 
 priv struct Graph {
+    sideways: bool = false
+    traced: bool = false
     listed: bool = false
     bloodline: bool = false
     links: Vec<Neighbors> = []
@@ -28,8 +48,7 @@ priv fn enqueue(mut g: Graph, id: u64, level: i64) {
     g.ids.push(id)
 }
 
-priv const STEP: f32 = CARD_W + 32.0
-priv const ROW: f32 = CARD_H + 106.0
+priv const GUTTER: f32 = 106.0
 
 priv struct Neighbors {
     parents: Vec<u64> = []
@@ -50,8 +69,8 @@ priv struct Layer {
 
 // Breadth-first seeds keep even cyclic imports finite and give each
 // shared ancestor one card. Topological relaxation handles unequal paths.
-priv fn layout(tree: shared.Tree, root: u64) -> Graph {
-    let g = Graph {}
+priv fn layout(tree: shared.Tree, root: u64, sideways: bool) -> Graph {
+    let g = Graph { sideways: sideways }
     for _ in tree.people { g.nodes.push(Node {}) }
     enqueue(mut g,root,0)
     let i: u64 = 0
@@ -68,6 +87,34 @@ priv fn layout(tree: shared.Tree, root: u64) -> Graph {
     g
 }
 
+// Rebuild the visible and saved layouts in the other direction. The current
+// zoom stays, centred on the selected person; Fit remains Fit.
+priv fn rotate(mut s: State) {
+    s.sideways = !s.sideways
+    if s.graph.ids.is_empty() { return }
+    let line = isolated(s)
+    s.graph.sideways = s.sideways
+    arrange(mut s.graph,s.tree,line,s.maternal)
+    if s.camera is .Some(cam) { s.camera = .Some(aimed(s.graph,s.focus,cam.scale)) }
+    if isolated(s) {
+        let prior = std.mem.take(mut s.before_trace).unwrap_or(Graph {})
+        prior.sideways = s.sideways
+        arrange(mut prior,s.tree,false,false)
+        if s.trace_camera is .Some(cam) { s.trace_camera = .Some(aimed(prior,s.trace_focus,cam.scale)) }
+        s.before_trace = .Some(move prior)
+    }
+    if s.original_graph.is_none() { return }
+    let full = std.mem.take(mut s.original_graph).unwrap_or(Graph {})
+    full.sideways = s.sideways
+    arrange(mut full,s.tree,false,false)
+    if s.original_camera is .Some(cam) { s.original_camera = .Some(aimed(full,s.original_focus,cam.scale)) }
+    s.original_graph = .Some(move full)
+}
+
+priv fn aimed(g: Graph, id: u64, scale: f32) -> Camera {
+    Camera { x: g.nodes[id].x, y: g.nodes[id].y, scale: scale }
+}
+
 priv fn birth_parent(child: shared.Person, parent: u64) -> bool {
     let recorded = false
     for link in child.parent_links {
@@ -78,8 +125,8 @@ priv fn birth_parent(child: shared.Person, parent: u64) -> bool {
     !recorded && !child.adoptive.contains(parent) && !child.foster.contains(parent)
 }
 
-priv fn bloodline(tree: shared.Tree, root: u64) -> Graph {
-    let g = Graph { bloodline: true }
+priv fn bloodline(tree: shared.Tree, root: u64, sideways: bool) -> Graph {
+    let g = Graph { bloodline: true, sideways: sideways }
     for _ in tree.people { g.nodes.push(Node {}) }
     enqueue(mut g,root,0)
     // Each walk has its own visited set so cycles cannot cut off the other walk.
@@ -115,6 +162,14 @@ priv fn bloodline(tree: shared.Tree, root: u64) -> Graph {
 
 priv fn arrange(mut g: Graph, tree: shared.Tree, isolated: bool, maternal: bool) {
     let pending = Vec.filled(g.nodes.len(),0u64)
+    let step = spacing(g)
+    let deep = if g.sideways { CARD_W } else { CARD_H }
+    for id in g.ids {
+        g.nodes[id].w = if g.sideways { CARD_H } else { CARD_W }
+        g.nodes[id].h = deep
+        g.nodes[id].moved = false
+    }
+    g.links.clear()
     let ready: Vec<u64> = []
     for _ in g.nodes { g.links.push(Neighbors {}) }
     for id in g.ids {
@@ -146,7 +201,7 @@ priv fn arrange(mut g: Graph, tree: shared.Tree, isolated: bool, maternal: bool)
     for id in g.ids {
         g.nodes[id].level -= origin
         let level = g.nodes[id].level
-        g.nodes[id].y = -level.to_f32()*ROW
+        g.nodes[id].y = -level.to_f32()*(deep+GUTTER)
         if level < low { low = level }
         if level > high { high = level }
     }
@@ -157,7 +212,7 @@ priv fn arrange(mut g: Graph, tree: shared.Tree, isolated: bool, maternal: bool)
     }
     for row in rows {
         for j in 0..row.items.len() {
-            g.nodes[row.items[j].id].x = (j.to_f32()-(row.items.len().to_f32()-1.0)*0.5)*STEP
+            g.nodes[row.items[j].id].x = (j.to_f32()-(row.items.len().to_f32()-1.0)*0.5)*step
         }
     }
     for pass in 0..6 {
@@ -169,6 +224,7 @@ priv fn arrange(mut g: Graph, tree: shared.Tree, isolated: bool, maternal: bool)
     }
     assign_tracks(mut g,rows)
     assign_ports(mut g)
+    if g.sideways { flip(mut g) }
     reroute(mut g)
 }
 
@@ -221,16 +277,17 @@ priv fn pack_row(mut g: Graph, mut items: Vec<RankItem>, up: bool) {
         }
         if !changed { break }
     }
+    let step = spacing(g)
     let right: f32 = -1.0e20
     for item in items {
-        right = std.num.max(item.target,right+STEP)
+        right = std.num.max(item.target,right+step)
         g.nodes[item.id].x = right
     }
     let left: f32 = 1.0e20
     let j = items.len()
     while j > 0 {
         j -= 1
-        left = std.num.min(items[j].target,left-STEP)
+        left = std.num.min(items[j].target,left-step)
         let id = items[j].id
         g.nodes[id].x = (g.nodes[id].x+left)*0.5
     }

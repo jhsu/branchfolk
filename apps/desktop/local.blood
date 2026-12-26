@@ -173,7 +173,7 @@ priv fn save_addition(mut s: State) -> str needs { database.Native, std.sys.Rand
     s.local.pending += 1
     s.adding = ""
     switch_view(mut s,false)
-    s.graph = layout(s.tree,n)
+    s.graph = layout(s.tree,n,s.sideways)
     select_person(mut s,n,true,true)
     s.gallery.dirty = true
     ""

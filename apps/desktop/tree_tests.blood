@@ -6,7 +6,7 @@ priv fn sample() -> shared.Tree {
 
 test "connected layout, fit and pointer zoom" {
     let tree = sample()
-    let g = layout(tree, 0)
+    let g = layout(tree, 0, false)
     assert g.ids.len() == 3
     assert !g.nodes[3].placed
     assert g.nodes[1].y < g.nodes[0].y
@@ -105,7 +105,7 @@ test "deep imports open at readable zoom and cycles terminate" {
 }
 
 test "orthogonal arrows reroute when an unrelated card moves into a link" {
-    let g = layout(sample(),0)
+    let g = layout(sample(),0,false)
     g.nodes[0].y = 300.0
     g.nodes[0].moved = true
     g.nodes[2].x = g.nodes[1].x
@@ -131,7 +131,7 @@ test "long edges avoid the intervening generation" {
         shared.Person { id: "b", parents: [2], children: [0] },
         shared.Person { id: "c", children: [0,1] }
     ] }
-    let g = layout(t,0)
+    let g = layout(t,0,false)
     assert g.paths.len() == 3
     for path in g.paths {
         assert g.nodes[path.parent].y < g.nodes[path.child].y
@@ -143,7 +143,7 @@ test "long edges avoid the intervening generation" {
 
 test "siblings retain a shared exit separate from another household" {
     let t = shared.parse("0 HEAD\n1 GEDC\n2 VERS 7.0\n0 @a@ INDI\n0 @b@ INDI\n0 @c@ INDI\n0 @d@ INDI\n0 @e@ INDI\n0 @f@ INDI\n0 @u@ FAM\n1 HUSB @a@\n1 WIFE @b@\n1 CHIL @d@\n1 CHIL @e@\n0 @v@ FAM\n1 HUSB @a@\n1 WIFE @c@\n1 CHIL @f@\n0 TRLR")
-    let g = layout(t,0)
+    let g = layout(t,0,false)
     assert g.nodes[3].lane == g.nodes[4].lane && g.nodes[5].lane != g.nodes[3].lane
     assert g.links[0].ports.lookup(3) == g.links[0].ports.lookup(4)
     assert g.links[0].ports.lookup(3) != g.links[0].ports.lookup(5)

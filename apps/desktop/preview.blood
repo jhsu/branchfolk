@@ -12,6 +12,7 @@ priv fn preview(mut state: State, mode: str) -> u8 needs { ui.WindowHost, Photos
         state.camera = .None
     }
     if mode == "--adoption" && state.tree.people.len() > 27 { select_person(mut state,27,true,true); state.section = "Family" }
+    if mode == "--sideways" { rotate(mut state); state.camera = .None }
     let command = mode == "--command"
     if mode == "--maternal" || mode == "--line" || mode == "--line-only" {
         select_person(mut state,if mode == "--maternal" { 0 } else { 1 },true,false)
@@ -65,7 +66,7 @@ priv fn preview(mut state: State, mode: str) -> u8 needs { ui.WindowHost, Photos
     scene.prefer(.Instant)
     let frame = scene.step_host_with(state, mut sh, draw)
     let _ = sh.present_offscreen(mut scene, frame, true)
-    let path = if mode.starts_with("--edit") { "dist/screenshots/desktop${mode[1..mode.len()]}.png" } else if mode == "--descendants" { "dist/screenshots/desktop-descendants.png" } else if mode == "--fan" { "dist/screenshots/desktop-fan.png" } else if mode == "--vertical" { "dist/screenshots/desktop-vertical.png" } else if mode == "--syncing" { "dist/screenshots/desktop-syncing.png" } else if mode == "--linked" { "dist/screenshots/desktop-linked.png" } else if mode == "--events" { "dist/screenshots/desktop-events.png" } else if mode == "--adoption" { "dist/screenshots/desktop-adoption.png" } else if mode == "--maternal" { "dist/screenshots/desktop-maternal.png" } else if mode == "--sync-error" { "dist/screenshots/desktop-sync-error.png" } else if mode == "--trees" { "dist/screenshots/desktop-trees.png" } else if mode == "--line-only" { "dist/screenshots/desktop-line-only.png" } else if mode == "--line" { "dist/screenshots/desktop-line.png" } else if mode == "--keychain" { "dist/screenshots/desktop-prompt.png" } else if command { "dist/screenshots/desktop-command.png" } else { "dist/screenshots/desktop.png" }
+    let path = if mode.starts_with("--edit") { "dist/screenshots/desktop${mode[1..mode.len()]}.png" } else if mode == "--descendants" { "dist/screenshots/desktop-descendants.png" } else if mode == "--fan" { "dist/screenshots/desktop-fan.png" } else if mode == "--sideways" { "dist/screenshots/desktop-sideways.png" } else if mode == "--vertical" { "dist/screenshots/desktop-vertical.png" } else if mode == "--syncing" { "dist/screenshots/desktop-syncing.png" } else if mode == "--linked" { "dist/screenshots/desktop-linked.png" } else if mode == "--events" { "dist/screenshots/desktop-events.png" } else if mode == "--adoption" { "dist/screenshots/desktop-adoption.png" } else if mode == "--maternal" { "dist/screenshots/desktop-maternal.png" } else if mode == "--sync-error" { "dist/screenshots/desktop-sync-error.png" } else if mode == "--trees" { "dist/screenshots/desktop-trees.png" } else if mode == "--line-only" { "dist/screenshots/desktop-line-only.png" } else if mode == "--line" { "dist/screenshots/desktop-line.png" } else if mode == "--keychain" { "dist/screenshots/desktop-prompt.png" } else if command { "dist/screenshots/desktop-command.png" } else { "dist/screenshots/desktop.png" }
     if sh.screenshot(path) { return 0 }
     3
 }

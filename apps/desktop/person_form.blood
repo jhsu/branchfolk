@@ -107,16 +107,16 @@ priv fn attribute_rows(mut v: ui.View<Msg>, values: Vec<shared.Attribute>, muted
                 v.text("title",item.label,muted)
                 v.space()
                 if item.path.ends_with(".DATE") {
-                    v.button("calendar","Calendar…",.ChooseDate { field: .Attribute { index: i, line: 0 }, initial: item.value.clone() })
+                    press(mut v,"calendar","Calendar…",.ChooseDate { field: .Attribute { index: i, line: 0 }, initial: item.value.clone() })
                 }
-                v.button("remove","Remove",.Form(.Remove(i)))
+                press(mut v,"remove","Remove",.Form(.Remove(i)))
             }
             let lines = item.value.split("\n")
             for j in 0..lines.len() {
                 v.field("line$j",item.label,lines[j],ui.FieldSpec {}) { move text => .Draft { field: .Attribute { index: i, line: j }, value: move text } }
             }
             if item.path.contains("NOTE") || item.path == "SOUR.DATA.TEXT" || item.path == "ADDR" {
-                v.button("line","+ Line",.Form(.Line(i)))
+                press(mut v,"line","+ Line",.Form(.Line(i)))
             }
         }
     }
@@ -178,7 +178,7 @@ priv fn extra_form(s: State, mut v: ui.View<Msg>, muted: ui.StyleId) {
     let page = s.form.name.clone()
     let i = s.form.index
     if s.form.choosing {
-        v.row("top",ui.Box {}) { mut v => v.button("back","‹ Back",go(page,i)) }
+        v.row("top",ui.Box {}) { mut v => press(mut v,"back","‹ Back",go(page,i)) }
         options(s,mut v,muted)
         return
     }
@@ -190,11 +190,11 @@ priv fn extra_form(s: State, mut v: ui.View<Msg>, muted: ui.StyleId) {
             let n = s.draft.names[j]
             v.button_box("name$j",if n.text.is_empty() { "Name ${j+1}" } else { n.text.clone() },.Fill,.Fixed(34.0),row,go("Name",j))
         }
-        v.row("tools",ui.Box {}) { mut v => v.button("add","+ Add name",.Form(.Choose("NAME"))) }
+        v.row("tools",ui.Box {}) { mut v => press(mut v,"add","+ Add name",.Form(.Choose("NAME"))) }
         return
     }
     if page == "Events" {
-        v.row("tools",ui.Box {}) { mut v => v.button("add","+ Add event or fact",move pick) }
+        v.row("tools",ui.Box {}) { mut v => press(mut v,"add","+ Add event or fact",move pick) }
         for j in 0..s.draft.events.len() {
             let e = s.draft.events[j]
             let parts: Vec<str> = [e.label.clone()]
@@ -217,10 +217,10 @@ priv fn extra_form(s: State, mut v: ui.View<Msg>, muted: ui.StyleId) {
     }
     if page == "Name" || page == "Event" {
         v.row("top",ui.Box { align: .Center }) { mut v =>
-            v.button("back",if page == "Name" { "‹ All names" } else { "‹ Timeline" },go(if page == "Name" { "Names" } else { "Events" },0))
+            press(mut v,"back",if page == "Name" { "‹ All names" } else { "‹ Timeline" },go(if page == "Name" { "Names" } else { "Events" },0))
             v.space()
             if page == "Event" && !s.draft.events[i].witness_key.is_empty() { v.text("keep","Witness links will be kept.",muted) }
-            else { v.button("delete","Remove ${std.text.lower(page)}",.Form(.DeleteRow)) }
+            else { press(mut v,"delete","Remove ${std.text.lower(page)}",.Form(.DeleteRow)) }
         }
     }
     if page == "Name" {
@@ -241,9 +241,9 @@ priv fn extra_form(s: State, mut v: ui.View<Msg>, muted: ui.StyleId) {
     }
     v.row("more",ui.Box { gap: 8.0 }) { mut v =>
         if s.tree.admin {
-            v.button("note","+ Note",.Form(.Choose("NOTE")))
-            v.button("source","+ Source",.Form(.Choose("SOUR")))
+            press(mut v,"note","+ Note",.Form(.Choose("NOTE")))
+            press(mut v,"source","+ Source",.Form(.Choose("SOUR")))
         }
-        v.button("field","+ Other detail",move pick)
+        press(mut v,"field","+ Other detail",move pick)
     }
 }

@@ -22,13 +22,13 @@ priv fn fan_branch(tree: shared.Tree, graph: Graph, mut sectors: Vec<Sector>, mo
     let ids: Vec<u64> = []
     if down {
         for child in tree.people[id].children {
-            if graph.listed && !graph.nodes[child].placed { continue }
+            if (graph.listed || graph.traced) && !graph.nodes[child].placed { continue }
             if graph.bloodline && !birth_parent(tree.people[child],id) { continue }
             if !path.contains(child) { ids.push(child) }
         }
     } else {
         for parent in tree.people[id].parents {
-            if graph.listed && !graph.nodes[parent].placed { continue }
+            if (graph.listed || graph.traced) && !graph.nodes[parent].placed { continue }
             if graph.bloodline && !birth_parent(tree.people[id],parent) { continue }
             if !path.contains(parent) { ids.push(parent) }
         }
@@ -69,8 +69,8 @@ priv fn root_fan(mut s: State, id: u64) {
 
 priv fn switch_view(mut s: State, fan: bool) {
     if fan == !s.fan.is_empty() { return }
+    if isolated(s) { toggle_others(mut s) }
     if fan {
-        if isolated(s) { restore_graph(mut s) }
         s.tree_camera = s.camera
         s.tree_focus = s.focus
         s.panel = true
@@ -79,7 +79,7 @@ priv fn switch_view(mut s: State, fan: bool) {
     } else {
         s.fan.clear()
         if s.graph.bloodline { show_bloodline(mut s); return }
-        if !s.graph.nodes[s.focus].placed { s.graph = layout(s.tree,s.focus) }
+        if !s.graph.nodes[s.focus].placed { s.graph = layout(s.tree,s.focus,s.sideways) }
         if s.tree_focus == s.focus { s.camera = s.tree_camera }
         else { center(mut s) }
     }

@@ -1,0 +1,105 @@
+namespace desktop
+
+priv fn household() -> shared.Tree {
+    shared.Tree { people: [
+        shared.Person { id: "a", parents: [1,2], children: [5] },
+        shared.Person { id: "b", children: [0,3,4], partners: [2] },
+        shared.Person { id: "c", children: [0,3,4], partners: [1] },
+        shared.Person { id: "d", parents: [1,2] },
+        shared.Person { id: "e", parents: [1,2] },
+        shared.Person { id: "f", parents: [0] }
+    ] }
+}
+
+test "sideways generations are columns with clear cards and left-to-right links" {
+    let g = layout(household(),0,true)
+    assert g.paths.len() == 7
+    for i in g.ids {
+        assert g.nodes[i].w == CARD_W && g.nodes[i].h == CARD_H
+        for j in g.ids {
+            if i >= j { continue }
+            let a = g.nodes[i]
+            let b = g.nodes[j]
+            assert (a.level == b.level) == (a.x == b.x)
+            assert (a.x-b.x).abs() >= CARD_W || (a.y-b.y).abs() >= CARD_H
+        }
+    }
+    for path in g.paths {
+        let parent = g.nodes[path.parent]
+        let child = g.nodes[path.child]
+        let first = path.points[0]
+        let last = path.points[path.points.len()-1]
+        assert first.x == parent.x+CARD_W*0.5 && (first.y-parent.y).abs() <= CARD_H*0.5
+        assert last.x == child.x-CARD_W*0.5 && last.y == child.y
+        for j in 1..path.points.len() {
+            assert path.points[j-1].x == path.points[j].x || path.points[j-1].y == path.points[j].y
+        }
+    }
+}
+
+test "sideways links go around a card dragged into them" {
+    let g = layout(household(),0,true)
+    g.nodes[5].x += 300.0
+    g.nodes[5].moved = true
+    // Halfway between parent and child, clear of both.
+    g.nodes[4].x = (g.nodes[0].x+g.nodes[5].x)*0.5
+    g.nodes[4].y = g.nodes[5].y
+    g.nodes[4].moved = true
+    reroute(mut g)
+    let found = false
+    for path in g.paths {
+        if path.child != 5 { continue }
+        found = true
+        for j in 1..path.points.len() { assert unobstructed(path.points[j-1],path.points[j],[g.nodes[4]]) }
+    }
+    assert found
+}
+
+test "rotating twice restores the layout and keeps zoom, selection and filters" {
+    let s = initial(household())
+    let before = s.graph.nodes.clone()
+    s.camera = .Some(Camera { x: 0.0, y: 0.0, scale: 0.7 })
+    select_person(mut s,3,false,false)
+    s.camera = .Some(Camera { x: 0.0, y: 0.0, scale: 0.7 })
+    rotate(mut s)
+    let cam = s.camera ?? Camera { x: 0.0, y: 0.0 }
+    assert s.focus == 3 && cam.scale == 0.7 && cam.x == s.graph.nodes[3].x && cam.y == s.graph.nodes[3].y
+    rotate(mut s)
+    for i in 0..before.len() { assert s.graph.nodes[i].x == before[i].x && s.graph.nodes[i].y == before[i].y }
+    show_bloodline(mut s)
+    rotate(mut s)
+    assert s.graph.bloodline && s.graph.sideways && !s.graph.nodes[4].placed
+    clear_filter(mut s)
+    assert s.graph.sideways && s.graph.nodes[1].x == s.graph.nodes[2].x && s.graph.ids.len() == 6
+    choose_line(mut s,false)
+    toggle_others(mut s)
+    assert isolated(s) && s.graph.sideways
+    rotate(mut s)
+    assert isolated(s) && !s.graph.sideways
+    toggle_others(mut s)
+    assert !s.graph.sideways && s.graph.nodes[1].y == s.graph.nodes[2].y
+}
+
+test "a synced tree keeps the chosen direction" {
+    let s = initial(household())
+    rotate(mut s)
+    replace_tree(mut s,initial(household()))
+    assert s.sideways && s.graph.sideways && s.graph.nodes[1].x == s.graph.nodes[2].x
+}
+
+test "Rotate is offered in Tree, turns it and is absent from Fan" {
+    let s = initial(household())
+    let sh = ui.Window.headless(.Dark)
+    let w = ui.Scene.open<Msg>(256,1220.0,820.0)
+    w.prefer(.Instant)
+    let button = ui.key("window").child("root").child("controls").child("zoom").child("rotate")
+    let _ = w.step_with(s,mut sh,ui.OutlineText {},draw)
+    let .Some(r) = w.rect_of(button) else { assert false; return }
+    w.input_with(mut s,.Down { x: r.x+8.0,y: r.y+8.0 },draw,dispatch)
+    w.input_with(mut s,.Up { x: r.x+8.0,y: r.y+8.0 },draw,dispatch)
+    assert s.sideways && s.graph.sideways
+    switch_view(mut s,true)
+    w.invalidate()
+    let _ = w.step_with(s,mut sh,ui.OutlineText {},draw)
+    assert w.rect_of(button).is_none()
+}
