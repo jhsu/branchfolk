@@ -9,7 +9,6 @@ button:disabled{opacity:.48;cursor:default}
 button svg{width:18px;height:18px;fill:none;stroke:currentColor;stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round}
 header,.brand,.file,nav,.zoom,.relative{display:flex;align-items:center}
 header{height:76px;padding:0 28px;gap:26px;border-bottom:1px solid var(--line)}
-.brand img{border-radius:23%}
 .brand{gap:10px;color:var(--forest);font: bold 24px Georgia,serif;letter-spacing:-.8px}
 .file{padding-left:24px;border-left:1px solid var(--line);gap:12px;min-width:0;color:var(--muted)}
 .file strong{font-weight:550;color:var(--ink);overflow:hidden;white-space:nowrap;text-overflow:ellipsis}

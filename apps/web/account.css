@@ -33,7 +33,7 @@ body.signed-out{background:#f2f5ed}
 @media(max-width:720px){header{overflow:auto}.brand{font-size:0;gap:0}#account,#members,#open,#saved{font-size:12px;padding:8px;flex:none}#saved{width:108px}}
 
 .signed-out #accountDialog .identity{display:flex;align-items:center;gap:10px}
-.signed-out #accountDialog .identity::before{content:"";width:40px;height:40px;border-radius:23%;background:url("/branding/branchfolk-192.png") center/cover}
+.signed-out #accountDialog .identity::before{content:"";width:40px;height:40px;background:url("/branding/branchfolk-192.png?v=4") center/cover}
 
 #accountName{overflow:hidden;text-overflow:ellipsis}
 #account #linked{flex:none;stroke:#197050;stroke-width:2.4}

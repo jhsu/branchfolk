@@ -1,7 +1,7 @@
 // Run from branding/ with swift mac-icon.swift.
 import AppKit
 
-let source = NSImage(contentsOfFile: "branchfolk/icon-master.png")!
+let source = NSImage(contentsOfFile: "branchfolk/material-source.png")!
 let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString+".iconset")
 try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
 // Extract the two foreground materials from the opaque brand master.
@@ -102,7 +102,9 @@ func glass(_ ctx: CGContext, _ tile: CGRect, _ path: CGPath, _ scale: CGFloat) {
     }
 }
 
-func draw(_ size: Int, _ file: URL) throws {
+enum IconStyle { case dock, web, touch }
+
+func render(_ size: Int, _ style: IconStyle) -> Data {
     let pixels = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: size, pixelsHigh: size,
         bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
         colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0)!
@@ -110,9 +112,11 @@ func draw(_ size: Int, _ file: URL) throws {
     NSGraphicsContext.saveGraphicsState()
     NSGraphicsContext.current = graphics
     let ctx = graphics.cgContext
-    let scale = CGFloat(size)/1024
+    let scale = CGFloat(size)/(style == .dock ? 1024 : 824)
     ctx.scaleBy(x: scale, y: scale)
     let tile = CGRect(x: 100,y: 100,width: 824,height: 824)
+    // Use the full tile for browser icons. iOS applies its own corner mask.
+    if style != .dock { ctx.translateBy(x:-tile.minX,y:-tile.minY) }
     // Smooth corners at the standard macOS icon inset.
     let path = CGMutablePath()
     for quadrant in 0..<4 {
@@ -125,16 +129,22 @@ func draw(_ size: Int, _ file: URL) throws {
         path.addLine(to:pt(412,0))
     }
     path.closeSubpath()
-    ctx.saveGState()
-    ctx.setShadow(offset:CGSize(width:0,height:-11*scale),blur:18*scale,color:NSColor.black.withAlphaComponent(0.34).cgColor)
-    ctx.addPath(path)
-    ctx.fillPath()
-    ctx.restoreGState()
-    ctx.addPath(path)
+    if style == .dock {
+        ctx.saveGState()
+        ctx.setShadow(offset:CGSize(width:0,height:-11*scale),blur:18*scale,color:NSColor.black.withAlphaComponent(0.34).cgColor)
+        ctx.addPath(path)
+        ctx.fillPath()
+        ctx.restoreGState()
+    }
+    let outline = style == .touch ? CGPath(rect:tile,transform:nil) : path
+    ctx.addPath(outline)
     ctx.clip()
-    glass(ctx,tile,path,scale)
+    glass(ctx,tile,outline,scale)
     NSGraphicsContext.restoreGraphicsState()
-    try pixels.representation(using:.png,properties:[:])!.write(to:file)
+    return pixels.representation(using:.png,properties:[:])!
+}
+func draw(_ size: Int, _ file: URL) throws {
+    try render(size,.dock).write(to:file)
 }
 for size in [16,32,128,256,512] {
     try draw(size,url.appendingPathComponent("icon_\(size)x\(size).png"))
@@ -147,36 +157,17 @@ try tool.run()
 tool.waitUntilExit()
 precondition(tool.terminationStatus == 0)
 try draw(1024,URL(fileURLWithPath:"branchfolk-mac.png"))
-// Browser icons use the whole tile: the macOS shadow and inset would
-// cost several pixels of usable space at favicon sizes.
-func webIcon(_ size: Int, rounded: Bool = true) -> Data {
-    let pixels = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: size, pixelsHigh: size,
-        bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
-        colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0)!
-    let graphics = NSGraphicsContext(bitmapImageRep: pixels)!
-    NSGraphicsContext.saveGraphicsState()
-    NSGraphicsContext.current = graphics
-    let width = CGFloat(size)
-    let rect = NSRect(x: 0, y: 0, width: width, height: width)
-    if rounded {
-        NSBezierPath(roundedRect: rect, xRadius: width * 0.23, yRadius: width * 0.23).addClip()
-    }
-    graphics.imageInterpolation = .high
-    source.draw(in:rect,from:.zero,operation:.copy,fraction:1)
-    NSGraphicsContext.restoreGraphicsState()
-    return pixels.representation(using:.png,properties:[:])!
-}
 for (size, name) in [(16,"branchfolk/favicon-16"),(32,"favicon"),(192,"branchfolk-192"),
                      (512,"branchfolk-512"),(1024,"branchfolk-icon")] {
-    try webIcon(size).write(to:URL(fileURLWithPath:"\(name).png"))
+    try render(size,.web).write(to:URL(fileURLWithPath:"\(name).png"))
 }
-try webIcon(180,rounded:false).write(to:URL(fileURLWithPath:"apple-touch-icon.png"))
+try render(180,.touch).write(to:URL(fileURLWithPath:"apple-touch-icon.png"))
 
 let sizes = [16,32,64]
 var ico = Data([0,0,1,0,UInt8(sizes.count),0])
 var payload = Data()
 for size in sizes {
-    let png = webIcon(size)
+    let png = render(size,.web)
     let offset = 6 + 16 * sizes.count + payload.count
     ico.append(contentsOf:[UInt8(size),UInt8(size),0,0,1,0,32,0])
     for value in [png.count,offset] {
