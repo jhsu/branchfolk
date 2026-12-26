@@ -38,7 +38,7 @@ void family_start_updates(void) {
 void family_dock_icon(void) {
     @autoreleasepool {
         if (!NSApp || ![NSThread isMainThread]) return;
-        NSImage *icon = [[NSImage alloc] initWithContentsOfFile:@"branding/family-blood.icns"];
+        NSImage *icon = [[NSImage alloc] initWithContentsOfFile:@"branding/branchfolk.icns"];
         if (icon) [NSApp setApplicationIconImage:icon];
 #if !__has_feature(objc_arc)
         [icon release];

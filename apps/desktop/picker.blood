@@ -67,7 +67,7 @@ priv fn picker_view(s: State, mut v: ui.View<Msg>) {
     v.col("picker",ui.Box { w: .Fill, h: .Fill, align: .Center, pad: ui.Insets.all(24.0), style: v.style(ui.Style { bg: .Some(ui.Color.from_rgb(0x142120,1.0)) }) }) { mut v =>
         v.col("content",ui.Box { w: .Fixed(width), h: .Fill, gap: 16.0 }) { mut v =>
             v.row("brand",ui.Box { align: .Center, gap: 8.0 }) { mut v =>
-                v.text("logo","FAMILY BLOOD    /    TREES",accent)
+                v.text("logo","BRANCHFOLK    /    TREES",accent)
                 v.space()
                 if s.tree.people.is_empty() && !pick.creating && pick.deleting.is_empty() && !pick.busy {
                     connection_bar(s.connection,false,mut v,muted)

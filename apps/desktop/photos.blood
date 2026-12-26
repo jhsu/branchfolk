@@ -112,7 +112,7 @@ priv fn refresh_photos(mut s: State, folder: str, mut sh: ui.Window, width: f32,
     let changed = false
     if !s.gallery.initialized {
         s.gallery.initialized = true
-        s.gallery.logo = upload_photo(std.sys.Fs.read("branding/family-blood-192.png") ?? [],mut sh)
+        s.gallery.logo = upload_photo(std.sys.Fs.read("branding/branchfolk-192.png") ?? [],mut sh)
         changed = s.gallery.logo.is_some()
     }
     let old = s.gallery.cache.keys_view()

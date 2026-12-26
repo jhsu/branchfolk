@@ -1,6 +1,6 @@
-# Family Blood
+# Branchfolk
 
-Family Blood is a family tree manager being built in [Blood](https://github.com/anomalyco/blood). The goal is to connect people and relationships with the photos, videos, audio recordings, and documents that tell their stories.
+Branchfolk is a family tree manager being built in [Blood](https://github.com/anomalyco/blood). The goal is to connect people and relationships with the photos, videos, audio recordings, and documents that tell their stories.
 
 ## Planned experience
 

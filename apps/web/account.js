@@ -47,7 +47,7 @@ function page(title,wide=false) {
   if (account) bar.append(button("Close",()=>dialog.close()))
   const error = el("p","","issue")
   error.setAttribute("role","alert")
-  content.append(el("div",account ? account.username : "FAMILY BLOOD","identity"),bar)
+  content.append(el("div",account ? account.username : "BRANCHFOLK","identity"),bar)
   dialog.replaceChildren(content,error)
   if (!dialog.open) dialog.showModal()
   return content
@@ -112,7 +112,7 @@ function enter(user,setup=false) {
     content.append(el("p","Approve within three minutes, only if your desktop shows this same code. For 30 days, this device can download eligible trees, sync permitted profile edits and publish trees. Choose what to sync on desktop."),el("h3",challenge.slice(0,12)),button("Approve device",async()=>{
       await api("approve",{challenge,sync:true})
       refreshLink(10)
-      page("Approved").append(el("p","Return to Family Blood on your desktop. Choose trees to sync or skip for now. Local trees stay private until you choose to link or publish them."))
+      page("Approved").append(el("p","Return to Branchfolk on your desktop. Choose trees to sync or skip for now. Local trees stay private until you choose to link or publish them."))
     },"primary"))
   }
   ready(setup).catch(e=>{ $("status").textContent=e.message; $("status").hidden=false })

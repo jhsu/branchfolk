@@ -24,7 +24,7 @@ origin="http://$(docker port "$cid" 3070/tcp)"
 health=$(curl -fsS --retry-all-errors --retry 4 --max-time 5 "$origin/health" 2>"$tmp/curl.log") || {
     cat "$tmp/curl.log"; docker logs "$cid"; exit 1
 }
-test "$health" = "Family Blood ready"
+test "$health" = "Branchfolk ready"
 for path in / /api/trees /api/me /example.ged; do
     test "$(curl -sS -o /dev/null -w '%{http_code}' "$origin$path")" = 404
 done

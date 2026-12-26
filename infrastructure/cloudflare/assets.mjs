@@ -13,7 +13,7 @@ for (const file of [
   "index.html","account.js","tree.js","person-form.js","editor.js","dates.js","find.js","lists.js","layout.js","media.js","style.css","account.css",
   "example.ged","media/clara.jpg","media/james.jpg","media/piano.wav","media/reunion.txt"
 ]) copy("apps/web/"+file,file)
-for (const file of ["favicon.png","apple-touch-icon.png","family-blood-192.png"])
+for (const file of ["favicon.png","apple-touch-icon.png","branchfolk-192.png"])
   copy("branding/"+file,"branding/"+file)
 copy("branding/favicon.ico","favicon.ico")
 

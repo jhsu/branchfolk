@@ -49,11 +49,11 @@ for size in [16,32,128,256,512] {
 }
 let tool = Process()
 tool.executableURL = URL(fileURLWithPath:"/usr/bin/iconutil")
-tool.arguments = ["-c","icns",url.path,"-o","family-blood.icns"]
+tool.arguments = ["-c","icns",url.path,"-o","branchfolk.icns"]
 try tool.run()
 tool.waitUntilExit()
 precondition(tool.terminationStatus == 0)
-try draw(1024,URL(fileURLWithPath:"family-blood-mac.png"))
+try draw(1024,URL(fileURLWithPath:"branchfolk-mac.png"))
 // Browser icons use the whole tile: the macOS shadow and inset would
 // cost several pixels of usable space at favicon sizes.
 func webIcon(_ size: Int, rounded: Bool = true) -> Data {
@@ -73,8 +73,8 @@ func webIcon(_ size: Int, rounded: Bool = true) -> Data {
     NSGraphicsContext.restoreGraphicsState()
     return pixels.representation(using:.png,properties:[:])!
 }
-for (size, name) in [(16,"branchfolk/favicon-16"),(32,"favicon"),(192,"family-blood-192"),
-                     (512,"family-blood-512"),(1024,"family-blood-icon")] {
+for (size, name) in [(16,"branchfolk/favicon-16"),(32,"favicon"),(192,"branchfolk-192"),
+                     (512,"branchfolk-512"),(1024,"branchfolk-icon")] {
     try webIcon(size).write(to:URL(fileURLWithPath:"\(name).png"))
 }
 try webIcon(180,rounded:false).write(to:URL(fileURLWithPath:"apple-touch-icon.png"))
