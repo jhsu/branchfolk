@@ -89,6 +89,7 @@ priv struct Entry {
 }
 
 priv struct Link {
+    ordinal: u64 = 0
     person: str
     family: str
     pedigree: str = ""
@@ -180,6 +181,8 @@ pub fn parse(source: str) -> Tree {
     let section = ""
     let child_link: Option<u64> = .None
     let version = ""
+    let schema: Map<str,str> = Map.new()
+    let ordinal: u64 = 0
     let previous: u64 = 0
     let number: u64 = 0
     for raw in source.replace("\r\n", "\n").replace("\r", "\n").lines() {
@@ -201,6 +204,7 @@ pub fn parse(source: str) -> Tree {
                 tag = token(line, mut pos)
             }
             if (record == "") != (tag == "HEAD") { return invalid("Expected a single GEDCOM header.") }
+            ordinal = 0
             record = tag.clone()
             if tag == "SNOTE" { references.insert(id.clone(),line[pos..line.len()].clone()) }
             if tag == "INDI" || tag == "FAM" || tag == "OBJE" {
@@ -226,6 +230,20 @@ pub fn parse(source: str) -> Tree {
             continue
         }
         if record.is_empty() { return invalid("Missing GEDCOM header.") }
+        if record == "HEAD" && section == "SCHMA" && level == 2 && tag == "TAG" {
+            let local = token(line,mut pos)
+            let uri = line[pos..line.len()].clone()
+            if local.starts_with("_") {
+                let canonical = ""
+                for key in ["_BFNUM","_BFBIRTH","_BFSEX","_BFID","_BFKEEP","_BFOLD"] {
+                    if uri == "https://branchfolk.com/gedcom/7/$key" { canonical = key.clone() }
+                }
+                // Ignore a familiar tag explicitly assigned to a different namespace.
+                schema.insert(move local,move canonical)
+            }
+            continue
+        }
+        if tag.starts_with("_") && schema.lookup(tag) is .Some(canonical) { tag = move canonical }
         if level == 1 { section = tag.clone(); child_link = .None }
         if level == 2 && section == "ADOP" { child_link = .None }
         let value = line[pos..line.len()].clone()
@@ -249,7 +267,7 @@ pub fn parse(source: str) -> Tree {
                 let j = tree.people[i].names.len()-1
                 field(mut tree.people[i].names[j].parts,path,if path == "TRAN" { value.replace("/","").trim() } else { value.clone() })
             }
-            if level == 1 && (tag == "NOTE" || tag == "SNOTE" || tag == "SOUR" || tag == "NICK" || tag == "UID" || tag == "EXID" || tag == "REFN") {
+            if level == 1 && (tag == "_BFBIRTH" || tag == "_BFSEX" || tag == "_BFNUM" || tag == "NOTE" || tag == "SNOTE" || tag == "SOUR" || tag == "NICK" || tag == "UID" || tag == "EXID" || tag == "REFN") {
                 field(mut tree.people[i].fields,tag,value)
             }
             if level > 1 && (section == "NOTE" || section == "SOUR" || section == "CHAN" || section == "CREA" || section == "EXID" || section == "REFN") {
@@ -344,8 +362,9 @@ pub fn parse(source: str) -> Tree {
                 links.push(Link { person: id.clone(), family: value.clone(), parent: tag == "FAMS" })
             }
         }
+        if record == "FAM" && level == 1 && tag == "CHIL" { ordinal += 1 }
         if record == "FAM" && level == 1 && (tag == "HUSB" || tag == "WIFE" || tag == "CHIL") && value != "@VOID@" {
-            links.push(Link { person: value.clone(), family: id.clone(), parent: tag != "CHIL", husband: tag == "HUSB", wife: tag == "WIFE" })
+            links.push(Link { ordinal: if tag == "CHIL" { ordinal } else { 0 }, person: value.clone(), family: id.clone(), parent: tag != "CHIL", husband: tag == "HUSB", wife: tag == "WIFE" })
         }
     }
     if !valid_version(version) { return invalid("Expected GEDCOM 7.0 (HEAD / GEDC / VERS).") }
@@ -365,7 +384,7 @@ pub fn parse(source: str) -> Tree {
             continue
         }
         let role = if link.wife { "WIFE" } else if link.husband { "HUSB" } else if link.parent { "FAMS" } else { "CHIL" }
-        families[f].roles.push(Kinship { person: p, role: move role, pedigree: link.pedigree.clone(), status: link.status.clone(), adopter: link.adopter.clone() })
+        families[f].roles.push(Kinship { ordinal: link.ordinal, person: p, role: move role, pedigree: link.pedigree.clone(), status: link.status.clone(), adopter: link.adopter.clone() })
         if link.wife { unique(mut families[f].wives,p) }
         if link.husband { unique(mut families[f].husbands,p) }
         if !link.pedigree.is_empty() { families[f].pedigree.insert(p,link.pedigree.clone()) }
@@ -488,6 +507,7 @@ pub fn parse(source: str) -> Tree {
         resolve_fields(mut fields,references,mut remaining)
         p.names = move names
         p.fields = move fields
+        migrate_orders(mut p)
         let events: Vec<LifeEvent> = []
         for e in mut old {
             resolve_fields(mut e.fields,references,mut remaining)

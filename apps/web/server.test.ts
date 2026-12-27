@@ -1,43 +1,7 @@
 import {Database} from "bun:sqlite"
 import {test, expect} from "bun:test"
-import {mkdtemp, rm} from "node:fs/promises"
-import {tmpdir} from "node:os"
 import {join} from "node:path"
-
-async function fixture(publicOrigin?:string) {
-  const root = await mkdtemp(join(tmpdir(),"family-server-"))
-  const port = String(31000 + Math.floor(Math.random()*20000))
-  const origin = "http://127.0.0.1:" + port
-  const code = crypto.randomUUID()
-  const launch = async () => {
-    const child = Bun.spawn(["dist/family-server"], {
-      env:{...process.env,FAMILY_PUBLIC_ORIGIN:publicOrigin,R2_ACCOUNT_ID:undefined,R2_BUCKET:undefined,R2_ACCESS_KEY_ID:undefined,R2_SECRET_ACCESS_KEY:undefined,FAMILY_REQUIRE_R2:undefined,...(publicOrigin?{R2_ACCOUNT_ID:"a".repeat(32),R2_BUCKET:"test",R2_ACCESS_KEY_ID:"test",R2_SECRET_ACCESS_KEY:"test"}:{}),PORT:port,FAMILY_DATA:root,FAMILY_SETUP_CODE:code},
-      stderr:"pipe"
-    })
-    const log = child.stderr.getReader()
-    const msg=await log.read()
-    expect(new TextDecoder().decode(msg.value)).toContain(publicOrigin ?? origin)
-    return child
-  }
-  let server = await launch()
-  function client() {
-    let cookie=""
-    return async (path:string, data?:unknown, extra:Record<string,string>={}) => {
-      const file = data instanceof Blob
-      const res=await fetch(origin+"/api/"+path,{
-        method:data===undefined?"GET":"POST",
-        headers:{origin,cookie,...(file?{"X-Filename":"Family.ged"}:{"Content-Type":"application/json"}),...extra},
-        body:file?data:JSON.stringify(data)
-      })
-      cookie=res.headers.get("set-cookie")?.split(";")[0] || cookie
-      const text=await res.text()
-      return {status:res.status, data:res.headers.get("content-type")?.includes("application/json") ? JSON.parse(text) : text}
-    }
-  }
-  return {client,origin,root,code,
-    restart:async()=>{server.kill();await server.exited;server=await launch()},
-    close:async()=>{server.kill();await server.exited;await rm(root,{recursive:true,force:true})}}
-}
+import {fixture} from "./server-fixture"
 
 const password="testing-credentials-only"
 test("sessions, invitations, read filtering, scoped writes and revocation", async()=>{
@@ -279,6 +243,11 @@ test("publishing requires the approved account, deduplicates originals and suppo
     expect(edited.tree.people.at(-1).events[0].value).toBe("Principal")
     expect((await pull({edits:[patch]})).revision).toBe(edited.revision)
     expect((await client(`trees/${id}`)).data.tree.people.at(-1).fields[0].value).toBe("From desktop")
+    const links=[{anchor:addedPerson.id,other:created.tree.people.at(-1).id,kind:"child"}]
+    const linked=await pull({links})
+    expect(linked.tree.people.at(-1).children).toContain(created.tree.people.length-1)
+    expect(linked.tree.people[created.tree.people.length-1].parents).toContain(linked.tree.people.length-1)
+    expect((await pull({links})).revision).toBe(linked.revision)
     const obj=(await pull({})).tree.objects[0]
     expect(obj.files[0].content).toBe("")
     const file=await pull({object:obj.uid,file:0})
@@ -608,5 +577,65 @@ test("scoped edits cannot move hidden notes onto a different event",async()=>{
     expect((await save([{...p.events[0],value:"Tutor",date:"1921"},p.events[1],{tag:"OCCU",value:"Miller",date:"1940"}])).status).toBe(200)
     const events=(await owner(path)).data.tree.people[0].events
     expect(events.map((e:any)=>[e.value,e.fields.length])).toEqual([["Tutor",1],["Baker",0],["Miller",0]])
+  } finally {await f.close()}
+})
+
+test("numbering GEDCOM round-trip, acknowledgment and history",async()=>{
+  const {assignments,indexCodes,numberingGedcom,reference}=await import("./numbering.js")
+  const {findPeople}=await import("./find.js")
+  const f=await fixture(), owner=f.client()
+  try {
+    await owner("register",{username:"owner",password,code:f.code})
+    const source=`0 HEAD
+1 GEDC
+2 VERS 7.0
+0 @A@ INDI
+1 NAME Founder
+0 @B@ INDI
+1 NAME Partner
+0 @D@ INDI
+1 NAME Child
+1 SEX F
+1 NOTE Birth order: 2
+1 NOTE Same-sex sibling order: 1
+1 REFN unrelated
+2 TYPE Other
+1 REFN A1d1
+2 TYPE Register
+0 @F@ FAM
+1 HUSB @A@
+1 WIFE @B@
+1 CHIL @VOID@
+1 CHIL @D@
+0 TRLR`
+    const first=(await owner("trees",new Blob([source]))).data
+    expect(first.numbering).toEqual([])
+    const system={algorithm:"generation-v1",id:"r",partner:"@B@",name:"Register",start:"A"}
+    const saved=await owner("trees/"+first.id+"/details",{id:first.tree.people[0].uid,revision:0,snapshot:true,details:{
+      extended:true,name:"Founder",birth:"",birthplace:"",death:"",deathplace:"",deceased:false,
+      fields:[{path:"_BFNUM",label:"System",value:JSON.stringify(system)}]}})
+    expect(saved.status).toBe(200)
+    const {tree,numbering}=saved.data
+    expect(numbering[0].codes[2]).toBe("A2d1")
+    const child=tree.people[2]
+    indexCodes(tree.people,numbering)
+    expect(child.numbering[0].conflict).toBe(true)
+    expect(findPeople(tree.people,"a2d1")).toEqual([2])
+    expect(findPeople(tree.people,"A1D1")).toEqual([2])
+    const {other,records}=assignments(child.fields,numbering)
+    expect(other.some((f:any)=>f.value==="unrelated")).toBe(true)
+    child.fields=[...other,...reference(system,records.get("r"),"A1d1","A2d1")]
+    indexCodes(tree.people,numbering)
+    expect(child.numbering[0].conflict).toBe(false)
+    indexCodes(tree.people,[{...numbering[0],codes:["","","A3d1"]}])
+    expect(child.numbering[0].conflict).toBe(true)
+    child.fields=[...other,...reference(system,records.get("r"),"A2d1","")]
+    const ged=numberingGedcom(tree.people,tree.families,numbering)
+    expect(ged).toContain("2 TAG _BFNUM https://branchfolk.com/gedcom/7/_BFNUM")
+    expect(ged).toContain("1 CHIL @VOID@")
+    expect(ged).toContain("1 REFN A2d1\n2 TYPE Register\n2 _BFID r\n2 _BFOLD A1d1")
+    const next=(await owner("trees",new Blob([ged]))).data
+    expect(next.numbering[0].codes).toEqual(numbering[0].codes)
+    expect(next.tree.people[2].fields.some((f:any)=>f.path==="REFN._BFOLD" && f.value==="A1d1")).toBe(true)
   } finally {await f.close()}
 })

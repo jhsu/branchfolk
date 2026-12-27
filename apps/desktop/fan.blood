@@ -6,7 +6,9 @@ priv struct Sector {
     start: f32
     end: f32
     down: bool = false
-    branch: u64
+    slot: str = ""
+    partner: bool = false
+    branch: u64 = 0
 }
 
 priv fn fan_branch(tree: shared.Tree, graph: Graph, mut sectors: Vec<Sector>, move part: Sector, mut path: Vec<u64>) {
@@ -51,19 +53,69 @@ priv fn fan_branch(tree: shared.Tree, graph: Graph, mut sectors: Vec<Sector>, mo
             end: start+span*used.to_f32()/total.to_f32(), branch: if depth == 0 { i } else { branch }
         },mut path)
     }
+    if !down && tree.admin && !graph.listed && !graph.traced && !graph.bloodline {
+        for i in ids.len()..std.num.max(ids.len(),2u64) {
+            sectors.push(Sector { id: id, depth: depth+1, slot: "parent",
+                start: start+span*i.to_f32()/2.0, end: start+span*(i+1).to_f32()/2.0 })
+        }
+    }
     let _ = path.pop() ?? 0
 }
 
 priv fn root_fan(mut s: State, id: u64) {
     let path: Vec<u64> = []
     s.fan.clear()
-    // Leave the original opening for leaves; widen it for larger families.
     let person = s.tree.people[id]
-    let degrees: f32 = if person.children.is_empty() { 60.0 } else if person.parents.is_empty() { 180.0 } else if person.children.len() >= 3 { 135.0 } else { 100.0 }
+    let slots = s.tree.admin && !filtered(s) && !isolated(s)
+    let partners: Vec<u64> = []
+    if !s.graph.bloodline {
+        for other in person.partners {
+            if (s.graph.listed || s.graph.traced) && !s.graph.nodes[other].placed { continue }
+            partners.push(other)
+        }
+    }
+    let lower = slots || !partners.is_empty()
+    let degrees: f32 = if person.children.is_empty() && !lower { 60.0 } else if person.parents.is_empty() { 180.0 } else if person.children.len() >= 3 { 135.0 } else { 100.0 }
     let split = 1.5707963-degrees*3.14159265/360.0
     let upper = if person.parents.is_empty() || person.children.is_empty() { split } else { split-3.14159265/14.0 }
-    fan_branch(s.tree,s.graph,mut s.fan,Sector { id: id, depth: 0, start: -3.14159265-upper, end: upper, branch: 0 },mut path)
-    fan_branch(s.tree,s.graph,mut s.fan,Sector { id: id, depth: 0, start: split, end: 3.14159265-split, branch: 0, down: true },mut path)
+    fan_branch(s.tree,s.graph,mut s.fan,Sector { id: id, depth: 0, start: -3.14159265-upper, end: upper },mut path)
+    if !lower {
+        fan_branch(s.tree,s.graph,mut s.fan,Sector { id: id, depth: 0, start: split, end: 3.14159265-split, down: true },mut path)
+    } else {
+        // The last group is reserved for children without a visible co-parent.
+        let groups: Vec<Vec<u64>> = Vec.filled(partners.len()+1,[])
+        for child in person.children {
+            if (s.graph.listed || s.graph.traced) && !s.graph.nodes[child].placed { continue }
+            let group = for i in 0..partners.len() {
+                if s.tree.people[child].parents.contains(partners[i]) { break i }
+            } else { partners.len() }
+            groups[group].push(child)
+        }
+        let count: u64 = 0
+        for i in 0..groups.len() {
+            count += if i < partners.len() { std.num.max(1u64,groups[i].len()) } else { groups[i].len() }
+        }
+        let step = (3.14159265-2.0*split)/std.num.max(count,1u64).to_f32()
+        let left = split
+        path.push(id)
+        for i in 0..groups.len() {
+            let right = left+step*std.num.max(1u64,groups[i].len()).to_f32()
+            if i < partners.len() || partners.is_empty() {
+                s.fan.push(Sector { id: partners.get_cloned(i) ?? id, depth: 1, down: true, partner: true,
+                    slot: if partners.is_empty() { "partner" } else { "" }, start: left, end: right })
+            }
+            if slots && person.children.is_empty() && i == 0 {
+                s.fan.push(Sector { id: id, depth: 2, down: true, slot: "child", start: left, end: right })
+            }
+            for child in groups[i] {
+                let first = s.fan.len()
+                fan_branch(s.tree,s.graph,mut s.fan,Sector { id: child, depth: 1, start: left, end: left+step, down: true },mut path)
+                for j in first..s.fan.len() { s.fan[j].depth += 1 }
+                left += step
+            }
+            left = right
+        }
+    }
     s.camera = .None
 }
 
@@ -98,12 +150,13 @@ priv fn fan_hit(parts: Vec<Sector>,cam: Camera,size: ui.Size,x: f32,y: f32) -> O
     let dx = (x-size.w*0.5)/cam.scale+cam.x
     let dy = (y-size.h*0.5)/cam.scale+cam.y
     let radius = std.f32.sqrt(dx*dx+dy*dy)
-    if radius <= 100.0 { return .Some(parts[0].id) }
+    if radius <= 100.0 { return .Some(0) }
     let angle = std.f32.atan2(dy,dx)
     if angle > 3.14159265-parts[0].end { angle -= 6.2831853 }
-    for p in parts {
+    for i in 1..parts.len() {
+        let p = parts[i]
         let outer = 100.0+136.0*p.depth.to_f32()
-        if radius > outer-136.0 && radius <= outer && angle >= p.start && angle < p.end { return .Some(p.id) }
+        if radius > outer-136.0 && radius <= outer && angle >= p.start && angle < p.end { return .Some(i) }
     }
     .None
 }
@@ -129,7 +182,7 @@ priv fn fan_year(date: str) -> str {
 // Keep the labels readable at overview zoom, just outside each set of rings.
 priv fn fan_direction(mut v: ui.View<Msg>, origin: ui.canvas.Pt, depth: u64, z: f32, down: bool) {
     if depth == 0 { return }
-    let title = if down { "↓ DESCENDANTS" } else { "↑ ANCESTORS" }
+    let title = if down { "↓ FAMILY" } else { "↑ ANCESTORS" }
     let font = ui.Font { size_pt: 13.0, face: ui.FACE_SEMIBOLD }
     let width = v.measure_text(title,font)
     let offset = (100.0+136.0*depth.to_f32())*z+22.0
@@ -148,11 +201,11 @@ priv fn paint_fan(s: State, cam: Camera, size: ui.Size, mut v: ui.View<Msg>) {
         let limit = std.num.min(first+ui.canvas.CTX_STROKES,s.fan.len())
         v.canvas_static("fan$first",size) { mut c =>
             let colors: [u32;9] = [0x245748,0x296958,0x367964,0x754630,0x895638,0x99663e,0x254f70,0x325e83,0x406d91]
-            let descendants: [u32;3] = [0x65428c,0x7956a1,0x8663ae]
+            let descendants: [u32;4] = [0x65428c,0x7956a1,0x8663ae,0x9069b7]
             for i in first..limit {
                 let p = s.fan[i]
                 let radius = if i == 0 { 49.0 } else { 32.0+136.0*p.depth.to_f32() }
-                let color = if s.generations.contains(p.id) { if s.maternal { 0x76439fu32 } else { 0x925911u32 } } else if i == 0 { 0x186e68u32 } else if p.id == s.focus { 0x50739bu32 } else if p.down { descendants[p.depth-1] } else { colors[(p.branch%3)*3+p.depth-1] }
+                let color = if !p.slot.is_empty() { 0x374d48u32 } else if p.partner { 0x286a78u32 } else if s.generations.contains(p.id) { if s.maternal { 0x76439fu32 } else { 0x925911u32 } } else if i == 0 { 0x186e68u32 } else if p.id == s.focus { 0x50739bu32 } else if p.down { descendants[p.depth-1] } else { colors[(p.branch%3)*3+p.depth-1] }
                 let gap = std.num.min(2.2/radius,(p.end-p.start)*0.1)
                 c.arc(origin,radius*z,if i == 0 { 0.0 } else { p.start+gap },
                     if i == 0 { 6.2831853 } else { p.end-gap },
@@ -172,6 +225,11 @@ priv fn paint_fan(s: State, cam: Camera, size: ui.Size, mut v: ui.View<Msg>) {
             let radius = if p.depth == 0 { 0.0 } else { (32.0+136.0*p.depth.to_f32())*z }
             let x = origin.x+radius*std.f32.cos(angle)
             let y = origin.y+radius*std.f32.sin(angle)
+            let label_scale = if p.depth == 0 { z } else { std.num.min(z,radius*(p.end-p.start)/145.0) }
+            if !p.slot.is_empty() {
+                fan_label(mut v,"+ Add ${p.slot}",x,y,label_scale,20.0)
+                continue
+            }
             let words = person.name.split(" ")
             let last = if words.len() > 1 { words.pop() ?? "" } else { "" }
             let dates = fan_year(person.birth)
@@ -181,7 +239,6 @@ priv fn paint_fan(s: State, cam: Camera, size: ui.Size, mut v: ui.View<Msg>) {
                 dates.push(death)
             }
             let font: f32 = if p.depth == 0 { 25.0 } else { 21.0 }
-            let label_scale = if p.depth == 0 { z } else { std.num.min(z,radius*(p.end-p.start)/145.0) }
             let top = y-(if dates.is_empty() { 0.0 } else { 12.0*label_scale })-(if last.is_empty() { 0.0 } else { 12.0*label_scale })
             fan_label(mut v,std.text.join(words," "),x,top,label_scale,font)
             if !last.is_empty() { fan_label(mut v,last,x,top+24.0*label_scale,label_scale,font) }

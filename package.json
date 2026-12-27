@@ -1,10 +1,11 @@
 {
   "name": "branchfolk",
   "private": true,
-  "version": "0.1.2",
+  "version": "0.2.0",
   "scripts": {
     "setup": "bash scripts/tasks.sh setup",
     "dev": "bash scripts/tasks.sh dev",
+    "mcp": "bun apps/mcp/server.ts",
     "dev:web": "bash scripts/tasks.sh dev:web",
     "dev:desktop": "bash scripts/tasks.sh dev:desktop",
     "build:desktop": "bash scripts/tasks.sh build:desktop",
@@ -18,5 +19,8 @@
     "release:desktop": "bash scripts/release.sh release",
     "publish:desktop": "bash scripts/release.sh publish",
     "publish:production": "bash scripts/tasks.sh deploy:production"
+  },
+  "devDependencies": {
+    "@changesets/cli": "3.2.0"
   }
 }

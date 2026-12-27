@@ -8,6 +8,8 @@ priv struct FormPage {
 }
 
 priv enum FormAction {
+    Found { partner: u64 }
+    Resolve { index: u64, keep: bool }
     Page { page: FormPage }
     Choose { key: str }
     Remove { index: u64 }
@@ -44,6 +46,11 @@ priv fn edit_form(mut s: State, move action: FormAction) {
     let page = s.form.clone()
     s.edit_error = ""
     match move action {
+        .Found(i) => new_register(mut s,i)
+        .Resolve { index, keep } => {
+            let r = s.registers[index]
+            set_code(mut s.draft.fields,r.system,r.codes[s.focus],keep)
+        }
         .Page(next) => s.form = move next
         .Choose(key) => {
             if page.name == "Events" {
@@ -102,6 +109,7 @@ priv fn edit_attribute(mut s: State, index: u64, line: u64, move text: str) {
 priv fn attribute_rows(mut v: ui.View<Msg>, values: Vec<shared.Attribute>, muted: ui.StyleId) {
     for i in 0..values.len() {
         let item = values[i]
+        if item.path.starts_with("_BF") || item.path.starts_with("REFN._BF") { continue }
         v.col("attr$i",ui.Box { gap: 4.0 }) { mut v =>
             v.row("label",ui.Box { align: .Center }) { mut v =>
                 v.text("title",item.label,muted)
@@ -177,6 +185,7 @@ priv fn options(s: State, mut v: ui.View<Msg>, muted: ui.StyleId) {
 priv fn extra_form(s: State, mut v: ui.View<Msg>, muted: ui.StyleId) {
     let page = s.form.name.clone()
     let i = s.form.index
+    if page == "Numbering" { numbering_form(s,mut v,muted); return }
     if s.form.choosing {
         v.row("top",ui.Box {}) { mut v => press(mut v,"back","‹ Back",go(page,i)) }
         options(s,mut v,muted)

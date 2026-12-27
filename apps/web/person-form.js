@@ -90,6 +90,8 @@ const labels={
   "FAMC.ADOP": "Adopting parent",
   "UID": "Unique identifier",
   "EXID": "External identifier",
+  "_BFBIRTH": "Birth order",
+  "_BFSEX": "Same-sex sibling order",
   "REFN": "Reference",
   "EXID.TYPE": "Identifier type",
   "REFN.TYPE": "Reference type",
@@ -103,7 +105,7 @@ const nameParts=["TYPE","NPFX","GIVN","NICK","SPFX","SURN","NSFX","TRAN","TRAN.L
 const place=["PLAC.FORM","PLAC.TRAN","PLAC.TRAN.LANG","PLAC.MAP.LATI","PLAC.MAP.LONG","ADDR","ADDR.ADR1","ADDR.ADR2","ADDR.ADR3","ADDR.CITY","ADDR.STAE","ADDR.POST","ADDR.CTRY","PLAC.NOTE"]
 const eventParts=["TYPE","TYPE.PHRASE","CAUS","AGE","AGNC","RELI","DATE.TIME","DATE.PHRASE","HUSB.AGE","WIFE.AGE",...place]
 const identifiers=["UID","EXID","EXID.TYPE","REFN","REFN.TYPE","CREA.DATE","CHAN.DATE"]
-const isPrivate=key=>/NOTE|^SOUR|^EXID|^REFN|^UID$/.test(key)
+const isPrivate=key=>/^_BF|NOTE|^SOUR|^EXID|^REFN|^UID$/.test(key)
 const multiline=key=>/NOTE|^SOUR.DATA.TEXT$|^ADDR$/.test(key)
 const isNote=key=>key==="NOTE" || key==="SNOTE"
 const isSource=key=>key==="SOUR" || key.startsWith("SOUR.")

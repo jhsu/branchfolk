@@ -413,6 +413,25 @@ async function accounts() {
   }
   content.append(row(button("Manage trees",openAdmin),button("Account settings",settings)))
 }
+function mcpSettings() {
+  const content=page("MCP access")
+  content.append(el("p","Connect a trusted AI client to the trees and people you can see. Data returned to the client may be sent to its AI provider. Your sharing permissions still apply."),
+    el("p","A token lasts 30 days. Creating a token replaces your previous MCP token. Edit access allows changes to display names, birth and death details, and deceased status. Contributor changes go to review."))
+  const result=el("div")
+  async function change(mode) {
+    if(!confirm(mode==="revoke" ? "Disconnect all MCP clients?" : "Replace any existing MCP token and grant "+(mode==="edit"?"read and edit":"read-only")+" access?")) return
+    const response=await api("mcp/access",{mode})
+    result.replaceChildren()
+    if(!response) {result.append(el("p","MCP access revoked."));return}
+    const token=field(result,"Copy this token now. It will only be shown once.","text",response.token)
+    token.readOnly=true
+    token.autocomplete="off"
+    token.select()
+    dialog.addEventListener("close",()=>result.replaceChildren(),{once:true})
+  }
+  content.append(button("Create read-only token",()=>change("read")),button("Create edit token",()=>change("edit")),
+    result,row(button("Revoke MCP access",()=>change("revoke")),button("Back",settings)))
+}
 function settings() {
   const content = page("Account settings")
   if (account.admin) content.append(el("h3","Server administration"),row(button("Manage trees",openAdmin),button("Manage accounts",accounts)))
@@ -437,7 +456,7 @@ function settings() {
     location.replace("/")
     location.reload()
   })
-  content.append(join,button("Sign out",async()=>{await api("logout",{}); tabs.postMessage("changed"); location.replace("/"); location.reload()}))
+  content.append(join,button("MCP access",mcpSettings),button("Sign out",async()=>{await api("logout",{}); tabs.postMessage("changed"); location.replace("/"); location.reload()}))
 }
 export function configureAccount(snapshot,records,units) {
   families = units

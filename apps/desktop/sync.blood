@@ -293,6 +293,7 @@ priv fn pick(mut s: State, action: u64, index: u64, mut cmds: ui.Cmds<Msg>) need
         database.begin(s.local.root)?
         defer database.Native.close()
         if database.one("SELECT count(*) FROM drafts WHERE key=?",[row.key.clone()])? != "0" { s.picker.message = "Sync pending edits before removing."; return }
+        if !database.one("SELECT payload FROM relative_links WHERE scope=? LIMIT 1",[row.key.clone()])?.is_empty() { s.picker.message = "Sync pending links before removing."; return }
         if !database.one("SELECT hash FROM uploads WHERE scope=? AND pending=1 LIMIT 1",[row.key.clone()])?.is_empty() { s.picker.message = "Sync pending media before removing."; return }
         database.exec("DELETE FROM uploads WHERE scope=?",[row.key.clone()])?
         database.exec("DELETE FROM copies WHERE key=? AND profile=?",[row.key.clone(),profile_key(s)])?

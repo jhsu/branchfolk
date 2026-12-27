@@ -1,7 +1,11 @@
 namespace desktop
 
 priv enum Msg {
+    Codes { action: CodeAction }
     Section { name: str }
+    ShowMap
+    HighlightHome { index: u64 }
+    ConfirmLink
     OpenMap { url: str }
     Focus { index: u64 }
     Bloodline
@@ -69,6 +73,8 @@ priv struct Drag {
 }
 
 priv struct State {
+    codes: CodeBrowser = CodeBrowser {}
+    registers: Vec<shared.Register> = []
     section: str = "Overview"
     tree: shared.Tree
     connection: Connection = Connection {}
@@ -79,6 +85,7 @@ priv struct State {
     local: Local = Local {}
     graph: Graph
     sideways: bool = false
+    atlas: Atlas = Atlas {}
     fan: Vec<Sector> = []
     tree_camera: Option<Camera> = .None
     tree_focus: u64 = 0
@@ -120,6 +127,7 @@ priv struct State {
 priv fn initial(move tree: shared.Tree) -> State {
     let graph = layout(tree, 0, false)
     let s = State { tree: move tree, graph: move graph }
+    refresh_codes(mut s)
     open_branch(mut s)
     s
 }
@@ -136,16 +144,9 @@ priv fn filter_directory(mut s: State, move text: str) {
     s.start = 0
     s.matches.clear()
     if s.query.is_empty() { return }
-    let needle = std.text.lower(s.query)
-    for i in 0..s.tree.people.len() {
-        if needle.is_empty() { s.matches.push(i); continue }
-        let alias_match = for alias in s.tree.people[i].aliases {
-            if std.text.lower(alias).contains(needle) { break true }
-        } else { false }
-        if alias_match || std.text.lower(s.tree.people[i].name).contains(needle) || std.text.lower(s.tree.people[i].id).contains(needle) {
-            s.matches.push(i)
-        }
-    }
+    let finder = Finder {}
+    search_names(mut finder,s.tree,s.registers,s.query.clone())
+    s.matches = move finder.results
 }
 
 priv fn center(mut s: State) {
@@ -228,7 +229,18 @@ priv fn pointer(mut s: State, e: ui.InputEvent) {
         .Up { .. } => {
             if s.drag is .Some(d) {
                 if !d.moved && (e.x - d.x).abs() + (e.y - d.y).abs() < 4.0 {
-                    if d.id is .Some(id) { select_person(mut s, id, true, d.twice && !s.fan.is_empty()) }
+                    if d.id is .Some(id) {
+                        if s.fan.is_empty() { select_person(mut s,id,true,false) }
+                        else if s.fan.get_view(id) is .Some(part) {
+                            let anchor = part.id
+                            let kind = part.slot.clone()
+                            select_person(mut s,anchor,true,d.twice && kind.is_empty())
+                            if !kind.is_empty() && s.tree.admin {
+                                s.finder = Finder { open: true, slot: move kind }
+                                search_slot(mut s,"")
+                            }
+                        }
+                    }
                 }
             }
             s.drag = .None
@@ -247,9 +259,10 @@ priv fn pointer(mut s: State, e: ui.InputEvent) {
 priv fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
     s.gallery.dirty = true
     match move msg {
+        .Codes(action) => code_action(mut s,move action)
         .ClearFilter => clear_filter(mut s)
         .Lists { page: page, index: index } => open_lists(mut s,page,index)
-        .ListSearch(text) => search_names(mut s.lists.search,s.tree,move text)
+        .ListSearch(text) => search_names(mut s.lists.search, s.tree, s.registers, move text)
         .ListPage(start) => s.lists.search.cursor = start
         .Bloodline => show_bloodline(mut s)
         .ViewMode(fan) => switch_view(mut s,fan)
@@ -270,6 +283,9 @@ priv fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .Draft { field, value } => {
             if !s.editing { return }
             match field {
+                .FamilyCode(i) => edit_code(mut s,i,value)
+                .SystemName(i) => change_definition(mut s,i,false,move value)
+                .StartLetter(i) => change_definition(mut s,i,true,move value)
                 .Sex => s.draft.sex = move value
                 .Recorded => s.draft.names[s.form.index].text = move value
                 .Label => s.draft.events[s.form.index].label = move value
@@ -307,6 +323,7 @@ priv fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             if s.editing && s.adding.is_empty() {
                 s.edit_error = shared.update_details(mut s.tree, s.focus, s.draft)
                 if s.edit_error.is_empty() {
+                    refresh_codes(mut s)
                     s.editing = false
                     let query = s.query.clone()
                     filter_directory(mut s, move query)
@@ -315,26 +332,27 @@ priv fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         }
         .ChooseDate { .. } => ()
         .AttachMedia => ()
+        .ShowMap => ()
+        .HighlightHome(i) => s.atlas.selected = .Some(i)
+        .ConfirmLink => ()
         .OpenMap { .. } => ()
         .OpenMedia { .. } => ()
         .Find => {
-            s.finder.open = true
-            search_names(mut s.finder, s.tree, "")
+            s.finder = Finder { open: true }
+            search_names(mut s.finder, s.tree, s.registers, "")
             cmds.focus(ui.key("window").child("shade").child("command").child("input"))
         }
-        .Dismiss => s.finder.open = false
-        .Filter(value) => search_names(mut s.finder, s.tree, move value)
+        .Dismiss => { s.finder = Finder {}; s.atlas = Atlas {} }
+        .Filter(value) => search_slot(mut s,move value)
         .Next => advance(mut s.finder, true)
         .Previous => advance(mut s.finder, false)
         .Choose => {
             if s.finder.results.get_cloned(s.finder.cursor) is .Some(id) {
-                s.finder.open = false
-                select_person(mut s, id, true, true)
+                choose_result(mut s,id)
             }
         }
         .Focus(i) => {
-            s.finder.open = false
-            select_person(mut s, i, true, true)
+            choose_result(mut s,i)
         }
         .Back => {
             let prev = s.history.pop() ?? s.focus
@@ -389,7 +407,7 @@ priv fn sidebar(s: State, mut v: ui.View<Msg>, muted: ui.StyleId) {
             press(mut v,"close", "Close", .ClosePanel)
         }
         if s.directory {
-            v.text("find", "Search by name or record ID", muted)
+            v.text("find", "Search by name, code or place", muted)
             v.field("search", "Search people", s.query, ui.FieldSpec {}) { move text => .Search(move text) }
             let total = if s.query.is_empty() { s.tree.people.len() } else { s.matches.len() }
             let end = std.num.min(s.start + 20, total)
@@ -421,6 +439,18 @@ priv fn sidebar(s: State, mut v: ui.View<Msg>, muted: ui.StyleId) {
                     }
                 }
                 if !s.generations.is_empty() { line_panel(s,mut v,muted); return }
+                if s.tree.admin {
+                    let shown = false
+                    for j in 0..s.registers.len() {
+                        let r = s.registers[j]
+                        let .Some(row) = register_row(person,s.focus,r) else { continue }
+                        shown = true
+                        let code = if row.recorded.is_empty() { row.calculated.clone() } else { row.recorded.clone() }
+                        v.text_box("system$j","${r.system.name} · ${row.status}",.Fill,.Hug,muted)
+                        v.button_box("code$j",if code.is_empty() { "Review numbering" } else { "$code   ·   Edit" },.Fill,.Fixed(34.0),row_style(mut v),.EditAt(FormPage { name: "Numbering" }))
+                    }
+                    if !shown { press(mut v,"order","Edit order & codes",.EditAt(FormPage { name: "Numbering" })) }
+                }
                 press(mut v,"membership","Add to list…",.Lists { page: .Add(s.focus), index: 0 })
                 if !compact {
                     if portrait(s,s.focus) is .Some(photo) {
@@ -451,6 +481,8 @@ priv fn draw(s: State, mut v: ui.View<Msg>) {
         if s.picker.open { picker_view(s,mut v); return }
         draw_tree(s, mut v)
         if s.editing { editor_view(s,mut v) }
+        else if s.codes.open && s.tree.admin { code_browser(s,mut v) }
+        else if s.atlas.open { map_view(s,mut v) }
         else if s.finder.open { command_bar(s, mut v) }
         else if !(s.lists.page is .Closed) { list_manager(s,mut v) }
         else {
@@ -482,6 +514,7 @@ priv fn view_controls(s: State, cam: Camera, mut v: ui.View<Msg>, muted: ui.Styl
             if labels { v.text("label"," View ",muted) }
             v.button_box("treeView","Tree",.Fixed(48.0),.Fixed(30.0),if s.fan.is_empty() { active } else { idle },.ViewMode(false))
             v.button_box("fanView","Fan",.Fixed(44.0),.Fixed(30.0),if !s.fan.is_empty() { active } else { idle },.ViewMode(true))
+            v.button_box("mapView","Map",.Fixed(46.0),.Fixed(30.0),idle,.ShowMap)
         }
         v.row("filters",controls) { mut v =>
             if labels { v.text("label"," Filter ",muted) }
@@ -526,6 +559,7 @@ priv fn draw_tree(s: State, mut v: ui.View<Msg>) {
             if !s.fan.is_empty() { v.text("hint","Double-click a relative to recenter",muted) }
             v.space()
             if s.tree.admin && !s.editing { press(mut v,"addPerson","+ Add person",.AddPerson("person")) }
+            if s.tree.admin { press(mut v,"codes","Codes",.Codes(.Open)) }
             press(mut v,"find", "Find person   ⌘K", .Find)
             press(mut v,"browse", "All people", .Directory)
             if !s.panel || s.directory { press(mut v,"details", "Details", .Details) }

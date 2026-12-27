@@ -1,0 +1,62 @@
+namespace shared
+
+priv fn numbered(records: str) -> Tree {
+    fixture("0 @A@ INDI\n1 _BFNUM {\"id\":\"r\",\"name\":\"Register\",\"partner\":\"@B@\",\"algorithm\":\"generation-v1\"}\n0 @B@ INDI\n0 @F@ FAM\n1 HUSB @A@\n1 WIFE @B@\n$records")
+}
+
+test "numbering follows daughters and combines half siblings by date" {
+    let t = numbered("1 CHIL @C@\n0 @C@ INDI\n1 SEX F\n0 @D@ INDI\n1 SEX M\n1 BIRT\n2 DATE 1999\n0 @E@ INDI\n1 SEX F\n1 BIRT\n2 DATE 1998\n0 @F2@ FAM\n1 WIFE @C@\n1 CHIL @D@\n0 @F3@ FAM\n1 WIFE @C@\n1 CHIL @E@\n0 @F4@ FAM\n1 HUSB @D@\n1 CHIL @G@\n0 @G@ INDI\n1 SEX F")
+    let r = registers(t)
+    assert r.len() == 1
+    assert r[0].codes[2] == "A1d1"
+    assert r[0].codes[3] == "A1-B2s1"
+    assert r[0].codes[4] == "A1-B1d1"
+    assert r[0].codes[5] == "A1-B2-C1d1"
+}
+
+test "GEDCOM slots survive reverse pointers, missing children and private order migration" {
+    let t = numbered("1 CHIL @D@\n1 CHIL @VOID@\n1 CHIL @C@\n0 @C@ INDI\n1 FAMC @F@\n1 SEX M\n1 NOTE Same-sex sibling order: 1\n1 REFN A2s1\n2 TYPE Register\n2 _BFID r\n0 @D@ INDI\n1 SEX F\n1 NOTE Birth order: 1\n1 NOTE Birth order: unknown")
+    let r = registers(t)
+    assert r[0].codes[2] == "A3s1"
+    assert r[0].codes[3] == "A1d1"
+    assert t.people[2].fields[0].path == "_BFSEX"
+    assert t.people[2].fields[3].path == "REFN._BFID"
+    assert t.people[3].fields[1].path == "NOTE"
+    let scoped = project(move t,Policy { role: "viewer", read: Scope { everyone: true } },"Viewer")
+    assert registers(scoped).is_empty()
+    assert scoped.people[2].fields.is_empty()
+    assert scoped.people[3].fields.is_empty()
+}
+
+test "numbering leaves ambiguous siblings unresolved and rejects invalid orders" {
+    let t = numbered("1 CHIL @C@\n1 CHIL @D@\n0 @C@ INDI\n1 SEX F\n1 _BFBIRTH 2\n0 @D@ INDI\n1 SEX F\n1 _BFBIRTH 2")
+    let r = registers(t)
+    assert r[0].codes[2].is_empty()
+    assert !r[0].issues[3].is_empty()
+    t.people[2].editable = true
+    let d = details(t.people[2])
+    d.fields[0].value = "0"
+    assert !update_details(mut t,2,d).is_empty()
+}
+test "known dates do not collapse a gap in GEDCOM child order" {
+    let t = numbered("1 CHIL @C@\n1 CHIL @VOID@\n1 CHIL @D@\n0 @C@ INDI\n1 SEX F\n1 BIRT\n2 DATE 1980\n0 @D@ INDI\n1 SEX M\n1 BIRT\n2 DATE 1984\n1 _BFSEX 1")
+    assert registers(t)[0].codes[3] == "A3s1"
+}
+
+test "descendants of a person reached twice need a lineage decision" {
+    let t = numbered("1 CHIL @C@\n1 CHIL @D@\n0 @C@ INDI\n1 SEX F\n0 @D@ INDI\n1 SEX M\n0 @E@ INDI\n1 SEX F\n0 @G@ INDI\n1 SEX M\n0 @F2@ FAM\n1 HUSB @D@\n1 WIFE @C@\n1 CHIL @E@\n0 @F3@ FAM\n1 WIFE @E@\n1 CHIL @G@")
+    let r = registers(t)
+    assert !r[0].issues[4].is_empty()
+    assert r[0].codes[5].is_empty()
+    assert !r[0].issues[5].is_empty()
+}
+test "extension mappings respect the Branchfolk URI and preserve inconsistent source data" {
+    let t = fixture("1 SCHMA\n2 TAG _ORDER https://branchfolk.com/gedcom/7/_BFBIRTH\n2 TAG _BFBIRTH https://example.com/other\n0 @C@ INDI\n1 NAME Cat\n1 _ORDER 1\n1 _BFBIRTH 8\n1 _BFSEX 2")
+    assert t.people[0].fields.len() == 2 && t.people[0].fields[0].value == "1"
+    t.people[0].editable = true
+    let d = details(t.people[0])
+    d.name = "Catherine"
+    assert update_details(mut t,0,d).is_empty()
+    d.fields[1].value = "3"
+    assert !update_details(mut t,0,d).is_empty()
+}

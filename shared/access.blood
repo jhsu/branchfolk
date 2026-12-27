@@ -194,5 +194,5 @@ priv fn safe_fields(fields: Vec<Attribute>) -> Vec<Attribute> {
 }
 
 priv fn public_field(f: Attribute) -> bool {
-    !f.path.starts_with("SOUR") && !f.path.contains("NOTE") && !f.path.starts_with("EXID") && !f.path.starts_with("REFN") && f.path != "UID"
+    !f.path.starts_with("_BF") && !f.path.starts_with("SOUR") && !f.path.contains("NOTE") && !f.path.starts_with("EXID") && !f.path.starts_with("REFN") && f.path != "UID"
 }

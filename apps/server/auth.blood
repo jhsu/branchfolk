@@ -73,6 +73,12 @@ priv fn session_key(req: http.Request) -> str {
 priv fn current(req: http.Request) -> str needs { database.Native } fails { std.sys.IoError } {
     let bearer = req.bearer() ?? ""
     if !bearer.is_empty() {
+        // MCP sessions are online-only. They cannot manage accounts, change
+        // relationships, download media, publish trees or use desktop sync.
+        if req.route_id() == 1 || req.route_id() == 3 || req.route_id() == 7 {
+            let read = if req.route_id() == 7 { "mcp-edit" } else { "mcp-read" }
+            return database.one("SELECT user FROM sessions WHERE hash=? AND expires>unixepoch() AND kind IN ('mcp-edit',?) AND user NOT IN (SELECT user FROM disabled)",[digest(bearer),read])?
+        }
         if req.route_id() >= 40 && req.route_id() <= 42 {
             return database.one("SELECT user FROM sessions WHERE hash=? AND expires>unixepoch() AND kind='sync' AND user NOT IN (SELECT user FROM disabled)", [digest(bearer)])?
         }

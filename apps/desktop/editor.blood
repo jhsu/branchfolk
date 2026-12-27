@@ -103,7 +103,8 @@ priv fn editor_view(s: State, mut v: ui.View<Msg>) {
             }
             v.row("body",ui.Box { h: .Fill, gap: 20.0 }) { mut v =>
                 v.col("sections",ui.Box { w: .Fixed(168.0), h: .Fill, gap: 6.0 }) { mut v =>
-                    for pair in [["Person","Basics"],["Names","Names"],["Birth","Birth details"],["Death","Death details"],["Events","Timeline"],["Additional","Notes & sources"]] {
+                    for pair in [["Person","Basics"],["Names","Names"],["Birth","Birth details"],["Death","Death details"],["Events","Timeline"],["Additional","Notes & sources"],["Numbering","Numbering"]] {
+                        if pair[0] == "Numbering" && !s.tree.admin { continue }
                         if pair[0] == "Death" && !s.draft.deceased && s.draft.death_fields.is_empty() { continue }
                         let count = match pair[0] { "Names" => s.draft.names.len(), "Events" => s.draft.events.len(), "Additional" => s.draft.fields.len(), _ => 0u64 }
                         let label = if count > 0 { "${pair[1]}   $count" } else { pair[1].clone() }

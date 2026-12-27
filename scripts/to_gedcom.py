@@ -91,6 +91,9 @@ def convert(directory, media=()):
             origins[i] = fid
 
     lines = ["0 HEAD", "1 GEDC", "2 VERS 7.0"]
+    lines.append("1 SCHMA")
+    for tag in ("_BFBIRTH", "_BFSEX"):
+        lines.append(f"2 TAG {tag} https://branchfolk.com/gedcom/7/{tag}")
     objects = []
     links = defaultdict(list)
     for n, (person, path, mime) in enumerate(media, 1):
@@ -131,10 +134,12 @@ def convert(directory, media=()):
             if p[12] or p[4] == "Yes":
                 event("DEAT", date(p[12]))
             text(1, "NOTE", p[36])
+            for col, tag in ((45, "_BFBIRTH"), (23, "_BFSEX")):
+                if p[col]:
+                    text(1, tag, p[col])
             for col, label in [(9, "Death or burial details"), (42, "Affiliation"),
                                (5, "Ancestors"), (6, "Lineage"), (24, "Generation"),
-                               (50, "Family branch"), (45, "Birth order"),
-                               (23, "Same-sex sibling order")]:
+                               (50, "Family branch")]:
                 if p[col] and (col != 24 or p[col].isprintable()):
                     text(1, "NOTE", f"{label}: {p[col]}")
             if any(p[k].strip() for k in (1, 16, 29, 32)):

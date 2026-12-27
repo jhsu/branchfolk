@@ -25,7 +25,7 @@ a tree on the web, choose which relatives each person can see or edit, and
    Continue only if the downloaded DMG reports `OK`.
 3. Open the DMG, drag **Branchfolk** into **Applications**, then open it from there.
 
-Version 0.1.2 is ad hoc signed and hasn’t been notarized by Apple. If macOS
+Version 0.2.0 is ad hoc signed and hasn’t been notarized by Apple. If macOS
 blocks the first launch and you trust the download, go to **System Settings →
 Privacy & Security → Open Anyway**. To update this version, quit Branchfolk
 and repeat the installation steps, choosing **Replace** when prompted.
@@ -98,12 +98,22 @@ and shows each person once in Tree.
 
 Fan places
 the selected person in the center. The upper fan shows parents, grandparents
-and great-grandparents. Purple wedges below show children, grandchildren
-and great-grandchildren, grouped by parent. Each wedge follows a recorded parent connection;
+and great-grandparents. Partners sit directly below the center, followed by
+children, grandchildren and great-grandchildren. Children with no matching
+co-parent have a separate section. In **All**, owners and admins can select an
+empty parent, partner or child wedge to create a person or link an existing one. Each wedge follows a recorded parent connection;
 a shared ancestor can appear in more than one branch. Click a wedge to
 inspect details, double-click to center the fan on that person, or use
-**Back** to return. Switching to Fan ends line tracing. Returning to Tree
+**Back** to return. Returning to Tree
 keeps your manually arranged cards in the same connected family.
+
+**Map** shows the latest dated Residence event without an end date for each
+person with no recorded death. An undated residence is used if no dated one
+qualifies. Select a row to highlight its location or open the person's profile.
+GEDCOM coordinates take priority. Otherwise, enter a city and region or country
+(e.g. `Portland, Oregon`) to match an approximate city center. Ambiguous and
+unknown places remain listed as unmapped. Lookups stay on the device using
+public-domain Natural Earth data (regenerate with `python3 scripts/world.py`).
 
 On the web, **Switch trees** lists your active trees and trees shared with you.
 Search by title or ID and select a row to open it. The current tree appears
@@ -122,7 +132,7 @@ Older saved examples keep their edits.
 
 Press **Ctrl+K** (or **Cmd+K** on Mac) or choose **Find person** in either
 app. Type a name, initials, or letters in order: `bnnt` finds Bennett. Search
-covers all branches and also accepts record IDs and birth dates. Use ↑/↓ and
+covers display names, other names, family codes and locations across all branches. Record IDs and birth dates also work. Use ↑/↓ and
 Enter or click a match to center it and open its details. Escape cancels.
 
 Select a card to open **Person details**. The panel shows the GEDCOM record ID,
@@ -136,8 +146,51 @@ screens the panel sits below the canvas.
   person at reading size. **Reset** restores automatic card positions.
   On desktop, **Rotate** switches the tree between top-to-bottom and
   left-to-right. It also restores automatic card positions.
-- **All people** searches by name or record ID across disconnected branches.
+- **All people** searches by name, code or place across disconnected branches.
   Switching branches resets the layout. Manual changes are temporary.
+
+### Optional family numbering
+
+As an owner or administrator, open **Codes** beside **Find person**. For your
+first register, search for a founder and choose **Start**. Choose a partner,
+name the register and save. Use **New register** to add another one.
+**Edit register** opens the founder’s settings. Select a name to jump to that
+person, or **Edit** to manage their codes and sibling order. The **Needs review**
+filter shows discrepancies and missing calculations. **Calculated only** shows
+codes you can record. Saving or canceling returns you to the register.
+
+The founders’ shared children start at A (or another chosen letter); subsequent generations include all children of
+each descendant across partnerships. Partners receive no code through marriage.
+For `A1-B3-C2s1`, the selected person is child two and son one. Only the final
+segment includes a sex suffix. Press **⌘K** (Ctrl+K on Windows/Linux), type a recorded or calculated code
+such as `A1-B3-C2s1` or `a1b3c2`, and press **Enter**. A partial path lists
+matching relatives with the person at that path first. Up to 16 registers are calculated per tree.
+
+Birth order and same-sex sibling order are independently editable. Existing
+`Birth order: 2` and `Same-sex sibling order: 1` notes from the converter are
+recognized on load; edits persist them as private structured fields. Explicit
+orders take priority, then distinguishable birth dates, then GEDCOM `CHIL`
+positions within one family. New imports preserve `@VOID@` gaps. Old imports
+without structured positions may need manual order where dates are missing.
+Order overrides apply to the person across registers. Ambiguous descent paths
+require review.
+
+**Use calculated** records the displayed calculation and retains the previous
+reference. **Keep recorded** acknowledges that calculation until it changes.
+Changes to the tree recalculate codes without rewriting recorded references.
+The web **Codes** window lists people needing review and
+exports a private GEDCOM 7 numbering extract. It includes names, sex, birth dates,
+parent and partner links (up to two parents per person), orders and registers.
+Keep the original file for other facts, relationship details, notes and media.
+
+The extension URI for each tag is `https://branchfolk.com/gedcom/7/` followed by
+the tag including the underscore. `INDI._BFBIRTH` and `INDI._BFSEX` are positive
+decimal ranks. `INDI._BFNUM` on the first founder holds a JSON definition, e.g.
+`{"id":"r1","name":"Family register","partner":"@I2@","algorithm":"generation-v1","start":"A"}`.
+`partner` is a file-local XREF. Recorded codes use `INDI.REFN` with the register
+name in `TYPE`, stable ID in `_BFID`, acknowledged calculation in `_BFKEEP` and
+prior codes in repeated `_BFOLD` fields. An unlinked `REFN` can match a unique
+register by `TYPE`. Calculations are derived locally and never run imported code.
 
 ### Maternal and paternal lines
 
@@ -286,6 +339,70 @@ log, offline copies, backups and pre-migration rollback files remain.
 
 Local passwords use salted PBKDF2-HMAC-SHA256 (600,000 iterations). Web sessions
 last seven days and use HttpOnly, SameSite=Strict cookies. Blood's pre-release crypto is unaudited.
+
+### Connect an MCP client
+
+The Branchfolk MCP server runs locally over stdio and uses the web API.
+It works with trees shared with your account, including trees you can only
+view. Local-only Mac trees are outside its scope.
+
+1. Run `bun run setup` in the checkout, or `(cd apps/mcp && bun install --frozen-lockfile)`
+   if you only need the MCP client dependencies. For a local API, start
+   `bun run dev:web` separately.
+2. Sign in to that Branchfolk server. In **Account settings → MCP access**,
+   create a **read-only** token for browsing or an **edit** token for updates.
+   Copy it immediately. Creating a new token invalidates the previous one.
+   Tokens expire after 30 days. Choose **Revoke MCP access** to disconnect sooner.
+3. Configure your MCP client to start Bun with the absolute path to
+   `apps/mcp/server.ts`. Set `BRANCHFOLK_MCP_TOKEN` through the client's secret
+   store or private environment. Keep the token out of chat, repositories and
+   shared configuration. Only connect trusted clients: the client and its AI
+   provider may receive family information.
+
+Example client configuration (adapt the secret placeholder to your client):
+
+```json
+{
+  "mcpServers": {
+    "branchfolk": {
+      "command": "bun",
+      "args": ["/absolute/path/to/branchfolk/apps/mcp/server.ts"],
+      "env": {
+        "BRANCHFOLK_URL": "http://127.0.0.1:3070",
+        "BRANCHFOLK_MCP_TOKEN": "<private token>"
+      }
+    }
+  }
+}
+```
+
+Use the HTTPS origin of your Branchfolk installation for a remote connection.
+HTTP is allowed only on loopback. The API must include the MCP access update.
+If Bun is outside the client's PATH, use the full path from `which bun`.
+
+| Tool | Use |
+| --- | --- |
+| `list_trees` | Find accessible tree IDs, titles, roles and revisions. |
+| `get_tree` | Pass `treeId` to browse visible people and family links by stable person ID. |
+| `search_people` | Pass `treeId` and `query` to find names, aliases, family codes, places or GEDCOM IDs. |
+| `get_person` | Pass `treeId` and `personId` to read a profile, events, relatives, access and revision. |
+| `update_person` | With an edit token, pass `treeId`, `personId`, the last `revision` and a `changes` object. |
+
+Lists return `items`, `total` and `nextOffset`. Pass `nextOffset` as `offset`
+until it is null. The default `limit` is 25, maximum 100.
+
+Read the person before updating. For example, `changes` can be
+`{"birthplace":"Portland, Oregon"}`. Allowed fields are `name`, `birth`,
+`birthplace`, `death`, `deathplace` and `deceased`. An empty string clears
+an optional field. Set `deceased` to true when adding death details.
+Changing a date or place clears dependent attributes such as the old
+coordinates. A stale revision requires a fresh read and review of the change.
+
+Every call checks the current membership and person-level grants. Viewers
+cannot write. Contributors submit a suggestion for review; a new suggestion
+replaces their pending suggestion for that person. Editors can update only
+people in their edit scope. Owners and tree admins can update any person
+in that tree. MCP grants no management, relationship editing or media access.
 
 ### Google sign-in (optional)
 

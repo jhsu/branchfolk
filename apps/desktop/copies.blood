@@ -3,6 +3,7 @@ namespace desktop
 // Server snapshots are separate from user imports. Only an explicit owner
 // match may write through to a local import; stopping sync keeps that import.
 priv fn copy_schema() needs { database.Native } fails { std.sys.IoError } {
+    database.exec("CREATE TABLE IF NOT EXISTS relative_links(scope TEXT, payload TEXT, PRIMARY KEY(scope,payload))",[])?
     database.exec("CREATE TABLE IF NOT EXISTS uploads(scope TEXT,hash TEXT,payload TEXT NOT NULL,pending INTEGER NOT NULL,PRIMARY KEY(scope,hash))",[])?
     database.exec("CREATE TABLE IF NOT EXISTS saved_accounts(fingerprint TEXT PRIMARY KEY, account TEXT NOT NULL)",[])?
     database.exec("CREATE TABLE IF NOT EXISTS copies(key TEXT PRIMARY KEY, profile TEXT NOT NULL, remote TEXT NOT NULL, title TEXT NOT NULL, linked TEXT UNIQUE REFERENCES trees(id), media INTEGER NOT NULL, snapshot TEXT NOT NULL, generation INTEGER DEFAULT 1, UNIQUE(profile,remote))",[])?
@@ -176,6 +177,7 @@ priv fn read_copy(s: State, key: str) -> CopyData needs { database.Native, std.s
             }
         }
     }
+    local.pending += pending_links(local)?
     overlay(mut replica.tree,mut local)?
     read_members(mut local,replica.tree)?
     database.commit()?
@@ -205,6 +207,7 @@ priv fn save_draft(mut s: State) -> str needs { database.Native, std.sys.Random,
     let generation = database.one("SELECT generation FROM copies WHERE key=?",[key.clone()])?
     let count = std.num.parse_u64(database.one("SELECT count(*) FROM drafts WHERE key=?",[key.clone()])?) ?? 0
     count += std.num.parse_u64(database.one("SELECT count(*) FROM uploads WHERE scope=? AND pending=1",[key.clone()])?) ?? 0
+    count += pending_links(s.local)?
     database.commit()?
     s.local.generation = move generation
     s.local.pending = count
@@ -212,6 +215,7 @@ priv fn save_draft(mut s: State) -> str needs { database.Native, std.sys.Random,
     s.tree.people[i] = replica.tree.people[i].clone()
     s.tree.people[i].media = move refs
     shared.refresh_lineage(mut s.tree)
+    refresh_codes(mut s)
     ""
 }
 
@@ -252,6 +256,9 @@ priv fn prepare_pull(mut row: Choice, user: str) -> shared.Pull needs { database
         }
     }
     let scope = if row.link { row.local.clone() } else { row.key.clone() }
+    for text in database.rows("SELECT payload FROM relative_links WHERE scope=? ORDER BY rowid",[scope.clone()])? {
+        input.links.push(database.decode<shared.RelativeLink>(text)?)
+    }
     row.uploading = database.one("SELECT hash FROM uploads WHERE scope=? AND pending=1 ORDER BY rowid LIMIT 1",[scope.clone()])?
     if !row.uploading.is_empty() {
         input.uploads.push(database.decode<shared.Upload>(database.one("SELECT payload FROM uploads WHERE scope=? AND hash=?",[scope,row.uploading.clone()])?)?)
@@ -303,6 +310,11 @@ priv fn apply_pull(mut row: Choice, replica: shared.Replica, profile: str) needs
             if patch.addition.is_some() && std.json.encode(patch.addition) != std.json.encode(replica.tree.people[i].addition) { fail database.error() }
         }
     }
+    let link_scope = if row.link { row.local.clone() } else { row.key.clone() }
+    for text in database.rows("SELECT payload FROM relative_links WHERE scope=?",[link_scope.clone()])? {
+        if !shared.linked(replica.tree,database.decode<shared.RelativeLink>(text)?) { fail database.error() }
+    }
+    database.exec("DELETE FROM relative_links WHERE scope=?",[link_scope])?
     if !row.uploading.is_empty() {
         let acknowledged = false
         for obj in replica.tree.objects {

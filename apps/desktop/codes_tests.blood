@@ -1,0 +1,37 @@
+namespace desktop
+
+test "codes manager starts a register, saves a manual correction and returns to review" {
+    let tree = shared.parse("0 HEAD\n1 GEDC\n2 VERS 7.0\n0 @A@ INDI\n1 NAME Ada\n0 @B@ INDI\n1 NAME Beau\n0 @C@ INDI\n1 NAME Chris\n1 SEX M\n0 @F@ FAM\n1 HUSB @B@\n1 WIFE @A@\n1 CHIL @C@\n0 TRLR")
+    let s = initial(move tree)
+    let cmds = ui.Cmds.new<Msg>()
+    update(mut s,.Codes(.Open),mut cmds)
+    assert !s.codes.open
+    s.tree.admin = true
+    for p in mut s.tree.people { p.editable = true }
+    update(mut s,.Codes(.Open),mut cmds)
+    let sh = ui.Window.headless(.Dark)
+    let w = ui.Scene.open<Msg>(128,1220.0,820.0)
+    w.prefer(.Instant)
+    let _ = w.step_with(s,mut sh,ui.OutlineText {},draw)
+    update(mut s,.Codes(.Edit(0)),mut cmds)
+    assert s.editing && s.form.name == "Numbering"
+    update(mut s,.SaveDetails,mut cmds)
+    assert s.codes.open && !s.editing && s.registers.len() == 1
+    let _ = w.step_with(s,mut sh,ui.OutlineText {},draw)
+    let .Some(row) = register_row(s.tree.people[2],2,s.registers[0]) else { assert false; return }
+    assert row.status == "Calculated" && row.calculated == "A1s1"
+    update(mut s,.Codes(.Edit(2)),mut cmds)
+    update(mut s,.Draft { field: .FamilyCode(0), value: "A2s1" },mut cmds)
+    update(mut s,.SaveDetails,mut cmds)
+    let .Some(changed) = register_row(s.tree.people[2],2,s.registers[0]) else { assert false; return }
+    assert changed.review && changed.status == "Mismatch"
+    update(mut s,.Codes(.Filter("Review")),mut cmds)
+    update(mut s,.Codes(.Edit(2)),mut cmds)
+    update(mut s,.Form(.Resolve { index: 0, keep: true }),mut cmds)
+    update(mut s,.SaveDetails,mut cmds)
+    assert s.codes.open && s.codes.filter == "Review"
+    let .Some(kept) = register_row(s.tree.people[2],2,s.registers[0]) else { assert false; return }
+    assert !kept.review && kept.status == "Kept"
+    update(mut s,.Codes(.Jump(2)),mut cmds)
+    assert !s.codes.open && s.focus == 2 && s.panel
+}

@@ -1,0 +1,61 @@
+namespace desktop
+
+priv fn pending_links(local: Local) -> u64 needs { database.Native } fails { std.sys.IoError } {
+    std.num.parse_u64(database.one("SELECT count(*) FROM relative_links WHERE scope=?",[upload_scope(local)])?) ?? 0
+}
+
+priv fn save_link(mut s: State) -> str needs { database.Native, std.sys.Random, std.sys.Clock, std.sys.Fs, std.sys.Env } fails { std.sys.IoError } {
+    if !s.tree.admin || s.fan.is_empty() || !s.finder.open || s.picker.busy { return "Reopen this tree before editing." }
+    let .Some(other) = s.finder.selected else { return "Choose a person." }
+    let kind = s.finder.slot.clone()
+    if kind != "parent" && kind != "partner" && kind != "child" { return "Choose a relationship." }
+    let i = s.focus
+    let link = shared.RelativeLink { anchor: s.tree.people[i].id.clone(), other: s.tree.people[other].id.clone(), kind: kind.clone() }
+    if shared.linked(s.tree,link) { return "Already linked." }
+    let r = shared.Relation { other: s.tree.people[other].uid.clone(), relation: kind.clone() }
+    let scope = upload_scope(s.local)
+    database.begin(s.local.root)?
+    defer database.Native.close()
+    let generation = s.local.generation.clone()
+    if s.local.id.is_empty() {
+        let replica = saved_copy(scope)?
+        if !replica.tree.admin || database.one("SELECT generation FROM copies WHERE key=? AND profile=?",[scope.clone(),profile_key(s)])? != generation {
+            return "Reopen the tree before editing."
+        }
+        let touched: Vec<u64> = []
+        let error = shared.relate(mut replica.tree,i,r,mut touched)
+        if !error.is_empty() { return error }
+        shared.derive_lineage(mut replica.tree)
+        database.exec("UPDATE copies SET snapshot=?,generation=generation+1 WHERE key=?",[std.json.encode(replica),scope.clone()])?
+        generation = database.one("SELECT generation FROM copies WHERE key=?",[scope.clone()])?
+    } else {
+        let tree = database.load(scope,false)?
+        local_access(mut tree,s.local.owner,s.local.digest)
+        if !tree.admin || tree.people.len() != s.tree.people.len() { return "Reopen the tree before editing." }
+        for index in [i,other] {
+            if tree.people[index].uid != s.tree.people[index].uid || tree.people[index].version != s.tree.people[index].version { return "Changed elsewhere. Reopen the tree." }
+        }
+        let actor = tree.actor.clone()
+        let error = database.relate(scope,mut tree,i,[r.clone()],[],actor)?
+        if !error.is_empty() { return error }
+    }
+    database.exec("INSERT INTO relative_links VALUES(?,?)",[scope,std.json.encode(link)])?
+    database.commit()?
+    let touched: Vec<u64> = []
+    let _ = shared.relate(mut s.tree,i,r,mut touched)
+    shared.derive_lineage(mut s.tree)
+    if !s.local.id.is_empty() {
+        s.tree.people[i].version += 1
+        s.tree.people[other].version += 1
+    }
+    s.local.generation = move generation
+    s.local.pending += 1
+    s.finder = Finder {}
+    refresh_codes(mut s)
+    if !s.generations.is_empty() { trace(mut s) }
+    s.graph = layout(s.tree,i,s.sideways)
+    s.tree_camera = .None
+    let root = s.fan[0].id
+    root_fan(mut s,root)
+    ""
+}

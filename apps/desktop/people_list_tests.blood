@@ -17,7 +17,7 @@ test "My list persists per tree, filters the hierarchy and restores the tree whe
         assert s.graph.links[0].parents.len() == 1
         assert s.graph.nodes[1].y < s.graph.nodes[0].y
         open_lists(mut s,.Edit,0)
-        search_names(mut s.lists.search,s.tree,"Ben")
+        search_names(mut s.lists.search, s.tree, s.registers, "Ben")
         assert s.lists.search.results[0] == 1
         edit_member(mut s,0,0)?
         assert s.local.lists[0].people.len() == 2

@@ -51,7 +51,7 @@ priv fn desktop_sync(req: http.Request, actor: User) -> http.Response needs { Bu
     }
     if !eligible(p) { return http.Response.status(403) }
     if input.uploads.len() > 1 || (!input.uploads.is_empty() && !input.object.is_empty()) { return http.Response.status(400) }
-    if !input.additions.is_empty() {
+    if !input.additions.is_empty() || !input.links.is_empty() {
         if !shared.full_access(p) || !input.object.is_empty() { return http.Response.status(403) }
         let full = database.load(id,false)?
         for a in input.additions {
@@ -64,6 +64,15 @@ priv fn desktop_sync(req: http.Request, actor: User) -> http.Response needs { Bu
             }
             if found { continue }
             let error = database.append_person(id,mut full,a,actor.id,false)?
+            if !error.is_empty() { return http.Response.text(422,error) }
+        }
+        for link in input.links {
+            if link.kind != "parent" && link.kind != "partner" && link.kind != "child" { return http.Response.status(422) }
+            if shared.linked(full,link) { continue }
+            let .Some(i) = shared.xref_index(full,link.anchor) else { return http.Response.status(409) }
+            let .Some(j) = shared.xref_index(full,link.other) else { return http.Response.status(409) }
+            let r = shared.Relation { other: full.people[j].uid.clone(), relation: link.kind.clone() }
+            let error = database.relate(id,mut full,i,[move r],[],actor.id)?
             if !error.is_empty() { return http.Response.text(422,error) }
         }
     }

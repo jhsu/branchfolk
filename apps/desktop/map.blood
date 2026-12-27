@@ -1,0 +1,161 @@
+namespace desktop
+
+priv struct Residence {
+    id: u64
+    place: str
+    point: Option<ui.canvas.Pt> = .None
+    approximate: bool = false
+}
+
+priv struct Atlas {
+    open: bool = false
+    land: Vec<Edge> = []
+    homes: Vec<Residence> = []
+    selected: Option<u64> = .None
+}
+
+priv fn residence(p: shared.Person,id: u64) -> Option<Residence> {
+    if p.deceased || !p.death.is_empty() || !p.deathplace.is_empty() { return .None }
+    let latest: Option<Residence> = .None
+    let best: u64 = 0
+    for e in p.events {
+        if e.tag != "RESI" { continue }
+        let words = e.date.split(" ")
+        if words.contains("TO") || words.contains("BET") || words.contains("BEF") { continue }
+        let key = shared.date_key(e.date)
+        if key == std.u64.MAX { key = 0 }
+        if key < best { continue }
+        let place = e.place.trim()
+        if place.is_empty() {
+            let city: Vec<str> = []
+            for key in ["ADDR.CITY","ADDR.STAE","ADDR.CTRY"] {
+                for f in e.fields { if f.path == key && !f.value.is_empty() { city.push(f.value.clone()); break } }
+            }
+            place = if city.is_empty() { address(e.fields) } else { std.text.join(city,", ") }
+        }
+        if place.is_empty() && e.value != "Y" { place = e.value.trim() }
+        let lat = ""
+        let lon = ""
+        for f in e.fields {
+            if f.path == "PLAC.MAP.LATI" { lat = shared.coordinate(f.value,true) }
+            if f.path == "PLAC.MAP.LONG" { lon = shared.coordinate(f.value,false) }
+        }
+        let point: Option<ui.canvas.Pt> = .None
+        if !lat.is_empty() && !lon.is_empty() {
+            point = .Some(map_point(lon,lat))
+            if place.is_empty() { place = "$lat, $lon" }
+        }
+        if !place.is_empty() {
+            latest = .Some(Residence { id: id, place: move place, point: point })
+            best = key
+        }
+    }
+    latest
+}
+
+priv fn map_point(lon: str,lat: str) -> ui.canvas.Pt {
+    ui.canvas.Pt.new(180.0+(std.num.parse_f64(lon) ?? 0.0).to_f32(),90.0-(std.num.parse_f64(lat) ?? 0.0).to_f32())
+}
+
+priv fn region_name(name: str) -> str {
+    match std.text.lower(name.trim()) {
+        "usa" | "united states" | "united states of america" => "us"
+        "uk" | "united kingdom" => "gb"
+        other => other.clone()
+    }
+}
+
+priv fn open_atlas(mut s: State,text: str) {
+    let atlas = Atlas { open: true }
+    let cities: Map<str,Vec<u64>> = Map.new()
+    for id in 0..s.tree.people.len() {
+        if filtered(s) && !s.graph.nodes[id].placed { continue }
+        let .Some(home) = residence(s.tree.people[id],id) else { continue }
+        if home.point.is_none() {
+            let city = std.text.lower(home.place.split(",")[0].trim())
+            let ids = cities.remove(city) ?? []
+            ids.push(atlas.homes.len())
+            cities.insert(move city,move ids)
+        }
+        atlas.homes.push(move home)
+    }
+    let counts = Vec.filled(atlas.homes.len(),0u64)
+    for row in text.lines() {
+        if row.is_empty() { continue }
+        let parts = row.split("\t")
+        if parts[0] == "land" {
+            let last: Option<ui.canvas.Pt> = .None
+            for i in 1..parts.len() {
+                let pair = parts[i].split(",")
+                if pair.len() != 2 { continue }
+                let next = map_point(pair[0],pair[1])
+                if last is .Some(a) { atlas.land.push(Edge { a: a,b: next,highlighted: false,active: false }) }
+                last = .Some(next)
+            }
+        } else if parts.len() == 6 {
+            let .Some(ids) = cities.get_view(std.text.lower(parts[0])) else { continue }
+            let regions: Vec<str> = [region_name(parts[1]),region_name(parts[2]),region_name(parts[3])]
+            for i in ids.view_of() {
+                let names = atlas.homes[i].place.split(",")
+                let matches = for j in 1..names.len() {
+                    if !regions.contains(region_name(names[j])) { break false }
+                } else { true }
+                if !matches { continue }
+                counts[i] += 1
+                atlas.homes[i].point = if counts[i] == 1 { .Some(map_point(parts[4],parts[5])) } else { .None }
+                atlas.homes[i].approximate = true
+            }
+        }
+    }
+    s.atlas = move atlas
+}
+
+priv fn map_view(s: State,mut v: ui.View<Msg>) {
+    let muted = v.style(ui.Style { color: .Some(ui.Color.from_rgb(0xabc5ba,1.0)) })
+    let shade = v.style(ui.Style { overlay: true, blocks_input: true, bg: .Some(ui.Color.from_rgb(0x142120,1.0)) })
+    let width = std.num.min(v.width()-48.0,(v.height()-230.0)*2.0)
+    let size = ui.Size { w: width,h: width*0.5 }
+    let z = width/360.0
+    v.col("atlas",ui.Box { h: .Fill,align: .Center,pad: ui.Insets.all(16.0),gap: 10.0,style: shade }) { mut v =>
+        v.key(.Escape,ui.Mods {},.Dismiss)
+        v.row("title",ui.Box { align: .Center }) { mut v =>
+            v.text("name","Current residences  ·  ${s.atlas.homes.len()} people",muted)
+            v.space()
+            press(mut v,"close","Close",.Dismiss)
+        }
+        v.stack("world",ui.Box { w: .Fixed(size.w),h: .Fixed(size.h) }) { mut v =>
+            let first: u64 = 0
+            let total = s.atlas.land.len()+s.atlas.homes.len()
+            while first < total {
+                let end = std.num.min(total,first+ui.canvas.CTX_STROKES)
+                v.canvas_static("map$first",size) { mut c =>
+                    for i in first..end {
+                        if i < s.atlas.land.len() {
+                            let edge = s.atlas.land[i]
+                            c.line(ui.canvas.Pt.new(edge.a.x*z,edge.a.y*z),ui.canvas.Pt.new(edge.b.x*z,edge.b.y*z),
+                                ui.canvas.StrokeStyle { width: 1.1,ink: ui.Color.from_rgb(0x7fada1,1.0) })
+                        } else {
+                            let j = i-s.atlas.land.len()
+                            let .Some(pt) = s.atlas.homes[j].point else { continue }
+                            let active = s.atlas.selected == .Some(j)
+                            c.arc(ui.canvas.Pt.new(pt.x*z,pt.y*z),if active { 9.0 } else { 3.0 },0.0,6.2831853,
+                                ui.canvas.StrokeStyle { width: 5.0,ink: ui.Color.from_rgb(if active { 0xffbd78 } else { 0x96f6d7 },1.0) })
+                        }
+                    }
+                }
+                first = end
+            }
+        }
+        v.text("note",if s.atlas.homes.is_empty() { "Add a Residence event with a city and region or coordinates." } else { "Latest open-ended residence for people without a recorded death. Select a row to highlight it." },muted)
+        v.scroll("places",ui.Box { h: .Fill,gap: 4.0 }) { mut v =>
+            for i in 0..s.atlas.homes.len() {
+                let home = s.atlas.homes[i]
+                let suffix = if home.point.is_none() { " · Unmapped" } else if home.approximate { " · City center" } else { "" }
+                v.row("home$i",ui.Box { gap: 8.0 }) { mut v =>
+                    v.button_box("name","${s.tree.people[home.id].name} · ${home.place}$suffix",.Fill,.Fixed(32.0),if s.atlas.selected == .Some(i) { selected_style(mut v) } else { row_style(mut v) },.HighlightHome(i))
+                    press(mut v,"open","Profile",.Focus(home.id))
+                }
+            }
+        }
+    }
+}

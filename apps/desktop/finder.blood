@@ -1,6 +1,9 @@
 namespace desktop
 
 priv struct Finder {
+    slot: str = ""
+    selected: Option<u64> = .None
+    error: str = ""
     open: bool = false
     query: str = ""
     results: Vec<u64> = []
@@ -10,17 +13,69 @@ priv struct Finder {
 @derive(Copy)
 priv struct Candidate { id: u64, score: u64 }
 
-// Same ranking as the browser: exact, prefix, word, substring, metadata,
-// then ordered characters with a penalty for gaps within a word.
+priv fn search_slot(mut s: State,move query: str) {
+    search_names(mut s.finder,s.tree,s.registers,move query)
+    if s.finder.slot.is_empty() { return }
+    let anchor = s.tree.people[s.focus]
+    s.finder.results = s.finder.results.filter { id =>
+        id != s.focus && !(s.finder.slot == "parent" && anchor.parents.contains(id)) &&
+        !(s.finder.slot == "partner" && anchor.partners.contains(id)) &&
+        !(s.finder.slot == "child" && anchor.children.contains(id))
+    }
+}
+
+priv fn choose_result(mut s: State,id: u64) {
+    if s.finder.open && !s.finder.slot.is_empty() {
+        s.finder.selected = .Some(id)
+        s.finder.error = ""
+        return
+    }
+    s.atlas = Atlas {}
+    s.finder = Finder {}
+    s.panel = true
+    select_person(mut s,id,true,true)
+}
+
+priv fn address(fields: Vec<shared.Attribute>) -> str {
+    let parts: Vec<str> = []
+    for f in fields { if f.path.starts_with("ADDR") { parts.push(f.value.clone()) } }
+    std.text.join(parts,", ")
+}
+
+priv fn matching_place(p: shared.Person, query: str) -> str {
+    if query.is_empty() { return "" }
+    for place in [p.birthplace.clone(),p.deathplace.clone(),address(p.fields),address(p.birth_fields),address(p.death_fields)] {
+        if std.text.lower(place).contains(query) { return place.clone() }
+    }
+    for e in p.events {
+        if std.text.lower(e.place).contains(query) { return e.place.clone() }
+        if e.tag == "RESI" && std.text.lower(e.value).contains(query) { return e.value.clone() }
+        let location = address(e.fields)
+        if std.text.lower(location).contains(query) { return location }
+    }
+    ""
+}
+
+// Prefer a display name to an equally strong alternate name. Literal places
+// and metadata precede the fuzzy fallback for initials.
 priv fn rank_person(p: shared.Person, query: str) -> Option<u64> {
     if query.is_empty() { return .Some(0) }
-    let best = rank_name(std.text.lower(p.name), query)
+    let best: Option<u64> = .None
+    if rank_name(std.text.lower(p.name),query) is .Some(cost) { best = .Some(cost*2) }
     for alias in p.aliases {
-        if rank_name(std.text.lower(alias), query) is .Some(rank) {
-            best = .Some(std.num.min(best ?? rank, rank))
+        if rank_name(std.text.lower(alias),query) is .Some(rank) {
+            best = .Some(std.num.min(best ?? std.u64.MAX,rank*2+1))
         }
     }
-    if (best ?? 5) > 4 && (std.text.lower(p.id).contains(query) || std.text.lower(p.birth).contains(query)) { return .Some(4) }
+    for name in p.names {
+        if rank_name(std.text.lower(name.text),query) is .Some(rank) {
+            best = .Some(std.num.min(best ?? std.u64.MAX,rank*2+1))
+        }
+    }
+    if (best ?? 10) >= 8 {
+        if !matching_place(p,query).is_empty() { return .Some(8) }
+        if std.text.lower(p.id).contains(query) || std.text.lower(p.birth).contains(query) { return .Some(9) }
+    }
     best
 }
 
@@ -47,15 +102,23 @@ priv fn rank_name(name: str, query: str) -> Option<u64> {
     .Some(score)
 }
 
-priv fn search_names(mut f: Finder, tree: shared.Tree, move value: str) {
+priv fn search_names(mut f: Finder, tree: shared.Tree, registers: Vec<shared.Register>, move value: str) {
     f.query = move value
     f.cursor = 0
+    f.selected = .None
+    f.error = ""
     f.results.clear()
     let query = std.text.lower(f.query.trim())
+    let key = compact_code(query)
+    let numeric = for c in key.chars() { if c >= '0' && c <= '9' { break true } } else { false }
     let ranked: Vec<Candidate> = []
     for id in 0..tree.people.len() {
         if query.is_empty() { f.results.push(id) }
-        else if rank_person(tree.people[id], query) is .Some(score) {
+        else {
+            let hit = code_hit(tree.people[id],id,registers,key)
+            let score = if numeric && hit.score < 4 { hit.score } else if rank_person(tree.people[id],query) is .Some(cost) {
+                if hit.score < 4 { std.num.min(8u64,cost)+4 } else { cost+4 }
+            } else if hit.score < 4 { 12 } else { continue }
             ranked.push(Candidate { id: id, score: score })
         }
     }
@@ -84,13 +147,21 @@ priv fn command_bar(s: State, mut v: ui.View<Msg>) {
     let rows: u64 = if v.height() < 490.0 { 3 } else { 6 }
     v.col("shade", ui.Box { h: .Fill, align: .Center, justify: .Center, style: shade, pad: ui.Insets.all(16.0) }) { mut v =>
         v.key(.Escape, ui.Mods {}, .Dismiss)
-        v.col("command", ui.Box { max_w: 490.0, pad: ui.Insets.all(18.0), gap: 10.0, style: panel }) { mut v =>
+        v.col("command", ui.Box { max_w: 580.0, pad: ui.Insets.all(18.0), gap: 10.0, style: panel }) { mut v =>
             v.row("heading", ui.Box { align: .Center }) { mut v =>
-                v.text("title", "Find person", v.style(ui.Style { font: ui.Font { face: ui.FACE_SEMIBOLD, size_pt: 17.0 } }))
+                v.text("title", if s.finder.slot.is_empty() { "Find person" } else { "Add ${s.finder.slot} for ${s.tree.people[s.focus].name}" }, v.style(ui.Style { font: ui.Font { face: ui.FACE_SEMIBOLD, size_pt: 17.0 } }))
                 v.space()
                 press(mut v,"dismiss", "Esc", .Dismiss)
             }
-            v.field("input", "Name or initials", s.finder.query, ui.FieldSpec { h: .Fixed(34.0) }) { move value => .Filter(move value) }
+            if !s.finder.slot.is_empty() {
+                press(mut v,"new","Add new ${s.finder.slot}",.AddPerson(s.finder.slot.clone()))
+                v.text("link","Or link an existing person",muted)
+                if s.finder.selected is .Some(i) {
+                    press(mut v,"confirm","Link ${s.tree.people[i].name} as ${s.finder.slot}",.ConfirmLink)
+                }
+                if !s.finder.error.is_empty() { v.text("error",s.finder.error,muted) }
+            }
+            v.field("input", "Name, initials, family code or place", s.finder.query, ui.FieldSpec { h: .Fixed(34.0) }) { move value => .Filter(move value) }
             v.on_key(.Down, ui.Mods {}, .Next)
             v.on_key(.Up, ui.Mods {}, .Previous)
             v.on_key(.Enter, ui.Mods {}, .Choose)
@@ -101,12 +172,14 @@ priv fn command_bar(s: State, mut v: ui.View<Msg>) {
                 let id = s.finder.results[i]
                 let .Some(p) = s.tree.people.get_view(id) else { continue }
                 let color: u32 = if i == s.finder.cursor { 0x286b54 } else { 0x253a36 }
-                let label = if p.birth.is_empty() { "${p.name}   ·   ${p.id}" } else { "${p.name}   ·   ${nice_date(p.birth)}   ·   ${p.id}" }
+                let hit = code_hit(p,id,s.registers,compact_code(s.finder.query))
+                let place = matching_place(p,std.text.lower(s.finder.query.trim()))
+                let label = if !place.is_empty() { "${p.name}   ·   $place" } else if !hit.label.is_empty() { "${p.name}   ·   ${hit.label}" } else if p.birth.is_empty() { "${p.name}   ·   ${p.id}" } else { "${p.name}   ·   ${nice_date(p.birth)}   ·   ${p.id}" }
                 v.button_box("match$id", label, .Fill, .Fixed(34.0), v.style(ui.Style {
                     radius: 7.0, bg: .Some(ui.Color.from_rgb(color, 1.0)), hover_bg: .Some(ui.Color.from_rgb(0x38735e, 1.0))
                 }), .Focus(id))
             }
-            v.text("help", "$total results       ↑ ↓  Navigate       ↵  Jump to person", muted)
+            v.text("help", if !s.finder.slot.is_empty() { "Choose a person, then confirm the link above." } else { "$total results       ↑ ↓  Navigate       ↵  Jump to person" }, muted)
         }
     }
 }

@@ -53,3 +53,20 @@ priv fn exchange(req: http.Request) -> http.Response needs { database.Native, st
     database.exec("INSERT INTO sessions(hash,user,expires,kind) VALUES(?,?,unixepoch()+2592000,?)", [digest(token),user,kind])?
     http.Response.text(200,move token)
 }
+
+// Issuance requires a browser session. Rotation and revocation are atomic.
+@derive(std.Json)
+priv struct McpAccess { mode: str }
+
+@derive(std.Json)
+priv struct McpToken { token: str }
+
+priv fn mcp_access(req: http.Request,user: str) -> http.Response needs { database.Native, std.sys.Random } fails { std.sys.IoError } {
+    let .Ok(input) = try req.json<McpAccess>() else { return http.Response.status(400) }
+    if input.mode != "read" && input.mode != "edit" && input.mode != "revoke" { return http.Response.status(400) }
+    database.exec("DELETE FROM sessions WHERE user=? AND kind IN ('mcp-read','mcp-edit')",[user.clone()])?
+    if input.mode == "revoke" { return http.Response.no_content() }
+    let token = "bf_${input.mode}_${secret()?}"
+    database.exec("INSERT INTO sessions(hash,user,expires,kind) VALUES(?,?,unixepoch()+2592000,?)",[digest(token),user.clone(),"mcp-${input.mode}"])?
+    http.Response.json(200,McpToken { token: move token })
+}

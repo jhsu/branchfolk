@@ -55,7 +55,7 @@ priv fn preview(mut state: State, mode: str) -> u8 needs { ui.WindowHost, Photos
     }
     if command {
         state.finder.open = true
-        search_names(mut state.finder, state.tree, "bnnt")
+        search_names(mut state.finder, state.tree, state.registers, "bnnt")
         advance(mut state.finder, true)
     }
     let sh = ui.Window.open(1220.0, 820.0, "Branchfolk", .Dark, .Headless { scale: .Scale1x })

@@ -398,3 +398,47 @@ nav.editor-nav>button[aria-current]{background:var(--forest);color:white}
   .family-row label{width:100%;flex:none;order:3}
 }
 .editor-grid+.editor-grid:not(:empty){margin-top:12px}
+
+.register-code,.register-tools{margin:12px 0;text-align:left;width:100%;border:1px solid var(--line);border-radius:10px;background:#f4f6ef;padding:12px}
+.register-code{display:grid;gap:4px;height:auto;justify-content:start;white-space:normal;overflow-wrap:anywhere}
+.register-code strong{font:600 16px ui-monospace,monospace;color:var(--forest)}
+
+#codes{font-size:14px;width:auto;padding:0 12px;color:var(--forest);font-weight:600}
+#codes[hidden],#addPerson[hidden]{display:none}
+#codesDialog{width:min(860px,96vw);max-width:none;height:min(720px,92dvh);max-height:none;padding:0;border:0;border-radius:16px;color:var(--ink);background:var(--paper)}
+#codesDialog[open]{display:flex;flex-direction:column}
+#codesDialog::backdrop{background:#122d2966}
+#codesDialog button,#codesDialog select{font:inherit;padding:7px 10px;color:inherit}
+#codesDialog .commandHead{gap:8px;border-bottom:1px solid var(--line)}
+#codesDialog strong{margin-right:auto;font-size:19px}
+.codeControls,.codeFilters,.codeFooter{padding:12px 20px;display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.codeControls label{flex:1;min-width:140px;font-size:13px}
+.codeControls select{margin-left:8px;max-width:75%;border:1px solid var(--line);border-radius:8px;background:white}
+.codeControls p,.codeRows p{margin:6px 0;color:var(--muted)}
+#codesDialog input{padding:10px 14px;margin:0 20px;width:auto;flex:none}
+#codesDialog [aria-pressed=true]{background:var(--forest);color:white}
+.codeFilters:empty{display:none}
+.codeRows{flex:1;overflow:auto;padding:0 20px}
+.codeRows table{width:100%;border-collapse:collapse;text-align:left}
+.codeRows th{position:sticky;top:0;background:#edf3ec;color:var(--forest);font-size:13px}
+.codeRows td,.codeRows th{padding:10px 8px;border-bottom:1px solid var(--line)}
+.codeRows code{overflow-wrap:anywhere;font-size:13px}
+.codeRows tr:hover{background:#f4f7f1}
+#codesDialog .codePerson{border:0;background:none;text-align:left;padding:0;font-weight:600;color:var(--forest)}
+.codeWarning{color:#93500f;font-weight:600}
+.codeFooter{border-top:1px solid var(--line);font-size:13px}
+.codeFooter span{margin-left:auto}
+
+#residences,#fanSlot{border:1px solid #bad1c8;border-radius:16px;color:#163d35;padding:22px;max-width:94vw}
+#residences{width:min(960px,145vh);max-height:94vh}
+#residences>button{float:right}
+#residences h2,#fanSlot h2{font-size:20px;margin:0 0 12px}
+#residences p{font-size:14px;line-height:1.5;color:#49655e}
+#residences canvas{width:100%;border-radius:10px;cursor:pointer}
+#residences>div{max-height:19vh;overflow:auto;display:grid;gap:4px;margin-top:8px}
+#residences>div button{text-align:left;white-space:normal;height:auto;padding:10px}
+#residences>div button:is(:focus,:hover){background:#e0f1e8}
+#fanSlot button{width:100%;min-height:38px;margin-top:8px}
+#fanSlot .primary{background:var(--forest);color:white}
+#residences>button{padding:6px 14px}
+#fanSlot::backdrop,#residences::backdrop{background:#132d2666}

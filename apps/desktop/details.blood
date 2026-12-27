@@ -1,12 +1,13 @@
 namespace desktop
 
 @derive(Copy)
-priv enum DetailField { Name, Birth, Birthplace, Death, Deathplace, Sex, Recorded, Label, Value, Date, Place, Attribute { index: u64, line: u64 } }
+priv enum DetailField { FamilyCode { index: u64 }, SystemName { index: u64 }, StartLetter { index: u64 }, Name, Birth, Birthplace, Death, Deathplace, Sex, Recorded, Label, Value, Date, Place, Attribute { index: u64, line: u64 } }
 
 priv fn begin_add(mut s: State, kind: str) {
     if !s.tree.admin { return }
     if !s.generations.is_empty() { toggle_line(mut s) }
-    switch_view(mut s,false)
+    if s.finder.slot.is_empty() { switch_view(mut s,false) }
+    s.finder = Finder {}
     clear_filter(mut s)
     s.directory = false
     s.panel = true

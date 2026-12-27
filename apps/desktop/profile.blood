@@ -10,6 +10,7 @@ priv fn show_fields(mut v: ui.View<Msg>, fields: Vec<shared.Attribute>, section:
     let shown = false
     for i in 0..fields.len() {
         let f = fields[i]
+        if f.path == "_BFNUM" || f.path.starts_with("REFN._BF") { continue }
         if !section.is_empty() && category(f.path) != section { continue }
         if !shown && !prefix.is_empty() { v.text("context",prefix,muted) }
         shown = true

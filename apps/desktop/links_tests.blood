@@ -1,0 +1,54 @@
+namespace desktop
+
+test "fan slots link existing people, queue sync and reject circular ancestry" {
+    provide { std.sys.Host, database.Native } {
+        let temp = std.r#test.TempDir.with_prefix("family-links")?
+        defer temp.close_quiet()
+        let path = std.path.join(temp.path(),"test.ged")
+        std.sys.write_text(path,"0 HEAD\n1 GEDC\n2 VERS 7.0\n0 @a@ INDI\n1 NAME Ava\n0 @b@ INDI\n1 NAME Ben\n0 TRLR")?
+        let s = open_local(temp.path(),"",path,"")?
+        switch_view(mut s,true)
+        assert s.fan.len() == 5 && s.fan[1].slot == "parent" && s.fan[3].slot == "partner" && s.fan[4].slot == "child"
+        s.finder = Finder { open: true,slot: "parent" }
+        choose_result(mut s,1)
+        assert save_link(mut s)?.is_empty()
+        assert s.fan[1].id == 1 && s.fan[1].slot.is_empty()
+        assert s.fan[2].slot == "parent" && s.fan[2].id == 1
+        s.finder = Finder { open: true,slot: "child",selected: .Some(1) }
+        assert !save_link(mut s)?.is_empty()
+        let saved = open_local(temp.path(),"","",s.local.id)?
+        assert saved.local.pending == 1 && saved.tree.people[1].children.contains(0)
+        database.begin(temp.path())?
+        defer database.Native.close()
+        let row = Choice { link: true,local: s.local.id.clone(),remote: shared.Remote { id: "remote", title: "Tree",role: "owner",count: 2,digest: s.local.digest.clone() } }
+        let pull = prepare_pull(mut row,"owner")?
+        assert pull.links.len() == 1 && shared.linked(saved.tree,pull.links[0])
+    }
+}
+
+test "clicking a fan slot opens the correct editor and adding keeps the center" {
+    provide { std.sys.Host, database.Native } {
+        let temp = std.r#test.TempDir.with_prefix("family-slot")?
+        defer temp.close_quiet()
+        let s = new_local(temp.path(),"Tree","Ava")?
+        switch_view(mut s,true)
+        let sh = ui.Window.headless(.Dark)
+        let w = ui.Scene.open<Msg>(256,1220.0,820.0)
+        w.prefer(.Instant)
+        let _ = w.step_with(s,mut sh,ui.OutlineText {},draw)
+        let .Some(box) = w.rect_of(ui.key("window").child("root").child("body").child("tree")) else { assert false; return }
+        let cam = view_camera(s,ui.Size { w: box.w,h: box.h })
+        let x = box.x+box.w*0.5
+        let y = box.y+box.h*0.5+160.0*cam.scale
+        w.input_with(mut s,.Down { x: x,y: y },draw,dispatch)
+        w.input_with(mut s,.Up { x: x,y: y },draw,dispatch)
+        assert s.finder.open && s.finder.slot == "partner" && s.finder.results.is_empty()
+        let _ = w.step_with(s,mut sh,ui.OutlineText {},draw)
+        let cmds = ui.Cmds.new<Msg>()
+        update(mut s,.AddPerson("partner"),mut cmds)
+        assert s.editing && !s.finder.open
+        s.draft.name = "Ben"
+        assert save_local(mut s)?.is_empty()
+        assert s.fan[0].id == 0 && s.fan[3].partner && s.fan[3].id == 1 && s.focus == 1
+    }
+}

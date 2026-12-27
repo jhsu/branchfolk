@@ -9,14 +9,14 @@ test "finder ranks names and preserves duplicates" {
         shared.Person { id: "@5@", name: "Zoë Martin" }
     ] }
     let f = Finder {}
-    search_names(mut f, tree, " BEN ")
+    search_names(mut f, tree, [], " BEN ")
     assert f.results.len() == 4
     assert f.results[0] == 1
     assert f.results[1] == 3
     assert f.results[2] == 0
-    search_names(mut f, tree, "ZËm")
+    search_names(mut f, tree, [], "ZËm")
     assert f.results.len() == 1 && f.results[0] == 4
-    search_names(mut f, tree, "xyz")
+    search_names(mut f, tree, [], "xyz")
     advance(mut f, true)
     assert f.results.is_empty()
 }
@@ -53,9 +53,29 @@ test "search and directory resolve translated and alternate names" {
     assert s.tree.people[0].name == "林志遠"
     assert s.tree.people[0].aliases.len() == 2
     for text in ["志遠", "Lin", "Daniel", "Zhiyuan Lin"] {
-        search_names(mut s.finder, s.tree, text.clone())
+        search_names(mut s.finder, s.tree, s.registers, text.clone())
         assert s.finder.results.len() == 1
         filter_directory(mut s, text.clone())
         assert s.matches.len() == 1
     }
+}
+
+test "compact family code jumps to exact person ahead of descendants and longer numbers" {
+    let s = initial(sample())
+    let cmds = ui.Cmds.new<Msg>()
+    s.tree.admin = true
+    let codes = Vec.filled(s.tree.people.len(),"")
+    codes[0] = "A1-B3-C2-D1d1"
+    codes[1] = "A1-B3-C2s1"
+    s.registers = [shared.Register {
+        system: shared.Numbering { name: "Register", id: "family", partner: "@A@", algorithm: "generation-v1" },
+        founder: 0, codes: move codes, issues: Vec.filled(s.tree.people.len(),"")
+    }]
+    update(mut s,.Find,mut cmds)
+    update(mut s,.Filter(" a1 b3–c2 "),mut cmds)
+    assert s.finder.results.len() == 2 && s.finder.results[0] == 1
+    update(mut s,.Filter("a1b3c2s1"),mut cmds)
+    assert s.finder.results.len() == 1
+    update(mut s,.Choose,mut cmds)
+    assert s.focus == 1 && !s.finder.open && s.panel
 }

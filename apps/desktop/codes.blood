@@ -1,0 +1,179 @@
+namespace desktop
+
+priv struct CodeBrowser {
+    open: bool = false
+    register: u64 = 0
+    query: str = ""
+    filter: str = "All"
+    start: u64 = 0
+    creating: bool = false
+}
+
+priv enum CodeAction {
+    Open
+    Close
+    New
+    Register { index: u64 }
+    Search { query: str }
+    Filter { name: str }
+    Page { start: u64 }
+    Edit { person: u64 }
+    Jump { person: u64 }
+}
+
+priv fn code_action(mut s: State, move action: CodeAction) {
+    if !s.tree.admin || s.editing { return }
+    match move action {
+        .Open => s.codes = CodeBrowser { open: true, register: s.codes.register }
+        .Close => s.codes.open = false
+        .New => s.codes = CodeBrowser { open: true, creating: true }
+        .Register(i) => s.codes = CodeBrowser { open: true, register: i }
+        .Search(text) => { s.codes.query = move text; s.codes.start = 0 }
+        .Filter(name) => { s.codes.filter = move name; s.codes.start = 0 }
+        .Page(start) => s.codes.start = start
+        .Jump(i) => {
+            s.codes.open = false
+            select_person(mut s,i,true,true)
+        }
+        .Edit(i) => {
+            let creating = s.codes.creating || s.registers.is_empty()
+            select_person(mut s,i,true,true)
+            begin_edit(mut s)
+            s.form = FormPage { name: "Numbering" }
+            if creating {
+                s.codes = CodeBrowser { open: true, register: s.registers.len() }
+                let partners = code_partners(s.tree,i)
+                if partners.len() == 1 { new_register(mut s,partners[0]) }
+            }
+        }
+    }
+}
+
+priv fn code_partners(tree: shared.Tree, index: u64) -> Vec<u64> {
+    let ids = tree.people[index].partners.clone()
+    for child in tree.people[index].children {
+        for other in tree.people[child].parents {
+            if other != index && !ids.contains(other) { ids.push(other) }
+        }
+    }
+    ids
+}
+
+priv struct RegisterRow {
+    person: u64
+    recorded: str = ""
+    calculated: str = ""
+    status: str = ""
+    review: bool = false
+}
+
+priv fn register_row(person: shared.Person, i: u64, r: shared.Register) -> Option<RegisterRow> {
+    let old = code_record(person.fields,r.system)
+    let code = r.codes[i].clone()
+    if old.code.is_empty() && code.is_empty() && r.issues[i].is_empty() { return .None }
+    let conflict = !old.code.is_empty() && old.code != code && old.accepted != code
+    let review = conflict || !r.issues[i].is_empty() || code.is_empty()
+    let status = if code.is_empty() { "Check details" } else if conflict { "Mismatch" }
+        else if old.code.is_empty() { "Calculated" } else if old.code != code { "Kept" } else { "Recorded" }
+    .Some(RegisterRow { person: i, recorded: old.code.clone(), calculated: move code, status: move status, review: review })
+}
+
+priv fn code_browser(s: State, mut v: ui.View<Msg>) {
+    let muted = v.style(ui.Style { color: .Some(ui.Color.from_rgb(0xabc5ba,1.0)) })
+    let warning = v.style(ui.Style { color: .Some(ui.Color.from_rgb(0xffce85,1.0)) })
+    let shade = v.style(ui.Style { overlay: true, blocks_input: true, bg: .Some(ui.Color.from_rgb(0x020c0a,0.62)) })
+    let panel = v.style(ui.Style { radius: 16.0, bg: .Some(ui.Color.from_rgb(0x1d2c2b,1.0)) })
+    let height = std.num.min(v.height()-40.0,700.0)
+    let b = s.codes
+    let creating = b.creating || s.registers.is_empty()
+    let selected = if b.register < s.registers.len() { b.register } else { 0 }
+    let query = std.text.lower(b.query.trim())
+    let key = compact_code(query)
+    let rows: Vec<RegisterRow> = []
+    let reviews: u64 = 0
+    let pending: u64 = 0
+    for i in 0..s.tree.people.len() {
+        let p = s.tree.people[i]
+        let row = RegisterRow { person: i }
+        if creating {
+            if p.partners.is_empty() && code_partners(s.tree,i).is_empty() { continue }
+        } else {
+            let .Some(item) = register_row(p,i,s.registers[selected]) else { continue }
+            row = move item
+            if row.review { reviews += 1 }
+            if row.status == "Calculated" { pending += 1 }
+            if b.filter == "Review" && !row.review { continue }
+            if b.filter == "Calculated" && row.status != "Calculated" { continue }
+        }
+        if !query.is_empty() && rank_person(p,query).is_none() &&
+           (key.is_empty() || (!compact_code(row.recorded).starts_with(key) && !compact_code(row.calculated).starts_with(key))) { continue }
+        rows.push(move row)
+    }
+    let total = rows.len()
+    let start = if b.start >= total { 0 } else { b.start }
+    let end = std.num.min(start+30,total)
+    v.col("codesShade",ui.Box { h: .Fill, align: .Center, justify: .Center, style: shade, pad: ui.Insets.all(16.0) }) { mut v =>
+        v.key(.Escape,ui.Mods {},.Codes(.Close))
+        v.col("codes",ui.Box { max_w: 850.0, h: .Fixed(height), style: panel, pad: ui.Insets.all(20.0), gap: 12.0 }) { mut v =>
+            v.row("heading",ui.Box { gap: 10.0, align: .Center }) { mut v =>
+                v.text("title","Family codes",v.style(ui.Style { font: ui.Font { face: ui.FACE_SEMIBOLD, size_pt: 20.0 } }))
+                v.space()
+                if !creating && s.registers.len() < 16 { press(mut v,"new","+ New register",.Codes(.New)) }
+                if creating && !s.registers.is_empty() { press(mut v,"cancel","Back to codes",.Codes(.Open)) }
+                press(mut v,"close","Done",.Codes(.Close))
+            }
+            if creating {
+                v.text_box("guide","Select a founder, then choose their partner and name the register. Their shared children start generation A.",.Fill,.Hug,muted)
+            } else {
+                let r = s.registers[selected]
+                v.row("register",ui.Box { gap: 8.0, align: .Center }) { mut v =>
+                    if s.registers.len() > 1 {
+                        press(mut v,"prev","‹",.Codes(.Register((selected+s.registers.len()-1)%s.registers.len())))
+                        v.text("index","${selected+1} / ${s.registers.len()}",muted)
+                        press(mut v,"next","›",.Codes(.Register((selected+1)%s.registers.len())))
+                    }
+                    v.text_box("name","${r.system.name}  ·  ${s.tree.people[r.founder].name}",.Fill,.Hug,ui.StyleId.none())
+                    press(mut v,"settings","Edit register",.Codes(.Edit(r.founder)))
+                }
+                pills(mut v,"filter",[
+                    Pill { label: "All", active: b.filter == "All", msg: .Codes(.Filter("All")) },
+                    Pill { label: "Needs review  $reviews", active: b.filter == "Review", msg: .Codes(.Filter("Review")) },
+                    Pill { label: "Calculated only  $pending", active: b.filter == "Calculated", msg: .Codes(.Filter("Calculated")) }
+                ])
+            }
+            v.field("query",if creating { "Find a founder by name" } else { "Search by name or code" },b.query,ui.FieldSpec {}) { move text => .Codes(.Search(move text)) }
+            if !creating {
+                v.row("labels",ui.Box { gap: 8.0 }) { mut v =>
+                    for label in ["Person","Recorded","Calculated"] { v.text_box(label,label,.Fill,.Hug,muted) }
+                    v.text_box("state","Status",.Fixed(105.0),.Hug,muted)
+                    v.text_box("tools","",.Fixed(60.0),.Hug,muted)
+                }
+            }
+            v.scroll("rows$selected$start${b.filter}",ui.Box { h: .Fill, gap: 6.0 }) { mut v =>
+                if total == 0 { v.text_box("empty",if creating { "No matching founders. Link a partner or co-parent first." } else { "No people match this filter." },.Fill,.Hug,muted) }
+                for j in start..end {
+                    let row = rows[j]
+                    let i = row.person
+                    v.row("person$i",ui.Box { gap: 8.0, align: .Center }) { mut v =>
+                        v.button_box("name",s.tree.people[i].name,.Fill,.Fixed(34.0),row_style(mut v),.Codes(.Jump(i)))
+                        if creating {
+                            let partners = code_partners(s.tree,i)
+                            v.text_box("partners",if partners.len() == 1 { s.tree.people[partners[0]].name.clone() } else { "${partners.len()} partners" },.Fill,.Hug,muted)
+                        } else {
+                            v.text_box("recorded",if row.recorded.is_empty() { "—" } else { row.recorded.clone() },.Fill,.Hug,ui.StyleId.none())
+                            v.text_box("calculated",if row.calculated.is_empty() { "—" } else { row.calculated.clone() },.Fill,.Hug,ui.StyleId.none())
+                            v.text_box("status",row.status,.Fixed(105.0),.Hug,if row.review { warning } else { muted })
+                        }
+                        v.button_box("edit",if creating { "Start" } else { "Edit" },.Fixed(60.0),.Fixed(32.0),soft_style(mut v),.Codes(.Edit(i)))
+                    }
+                }
+            }
+            v.row("footer",ui.Box { gap: 8.0, align: .Center }) { mut v =>
+                v.text("count",if total > 0 { "${start+1}–$end of $total   ·   Select a name to open the tree" } else { "0 people" },muted)
+                v.space()
+                if start > 0 { press(mut v,"prev","Previous",.Codes(.Page(start-30))) }
+                if end < total { press(mut v,"next","Next",.Codes(.Page(end))) }
+            }
+        }
+    }
+}

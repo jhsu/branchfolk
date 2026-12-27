@@ -1,9 +1,11 @@
+import {indexCodes,numberingGedcom,openCodes} from "./numbering.js"
 import {PeopleLists} from "./lists.js"
 import {openEditor,editorOpen} from "./editor.js"
 import {shared} from "./person-form.js"
 import {signIn, configureAccount, chooseTree, request} from "./account.js"
 import { fillPortrait, mediaPanel, setMedia, linkFolder } from "./media.js"
-import { findPeople } from "./find.js"
+import {openMap,coordinates} from "./map.js"
+import { codeHit, findPeople, matchingPlace } from "./find.js"
 import { bloodline, familyFan, directLine, layout, listLayout, bounds, route, W, H } from "./layout.js"
 const $ = id => document.getElementById(id)
 const graph = $("graph"), canvas = $("canvas"), profile = $("profile")
@@ -57,7 +59,54 @@ function setDetails(open) {
   $("fullscreen").setAttribute("aria-label", $("fullscreen").title)
 }
 
-let access
+let access, units=[]
+function updateNumbering(snapshot,tree) {
+  $("codes").hidden=!access.admin
+  units=tree.families
+  access.numbering=snapshot.numbering||[]
+  indexCodes(people,access.numbering)
+  search.placeholder="Name, initials, family code or place"
+}
+function numberingPanel(p) {
+  for(const row of p.numbering||[]) {
+    const note=row.issue || (row.recorded && row.recorded!==row.calculated ? `Calculated: ${row.calculated}` : row.recorded ? "Recorded" : "Calculated")
+    const code=element("button","register-code")
+    code.append(element("small","",row.name),element("strong","",row.recorded||row.calculated||"Review order"),
+      element("small","",row.conflict ? `Check discrepancy · ${note}` : note))
+    code.onclick=()=>editPerson({pane:"Numbering"})
+    profile.append(code)
+  }
+  const edit=element("button","register-tools","Edit order and codes")
+  edit.onclick=()=>editPerson({pane:"Numbering"})
+  profile.append(edit)
+}
+
+$("codes").onclick=()=>manageCodes()
+function manageCodes(state) {
+  if(!access?.admin) return
+  openCodes({people,registers:access.numbering,jump:i=>focusPerson(i),download:downloadCodes,
+    edit:(i,creating,previous)=>{
+      const ids=access.numbering.map(r=>r.system.id)
+      focusPerson(i)
+      editPerson({pane:"Numbering",newRegister:creating},()=>{
+        const added=access.numbering.find(r=>!ids.includes(r.system.id))
+        manageCodes(added ? {id:added.system.id} : previous)
+      })
+    }
+  },state)
+}
+
+function downloadCodes() {
+    if(!confirm("Export all names, birth dates, sex, family links, sibling orders and numbering records? This private extract omits other profile data and media.")) return
+    try {
+      const file=new Blob([numberingGedcom(people,units,access.numbering)],{type:"text/vnd.familysearch.gedcom"})
+      const a=element("a")
+      a.download="branchfolk-numbering.ged"
+      a.href=URL.createObjectURL(file)
+      a.click()
+      setTimeout(()=>URL.revokeObjectURL(a.href),1000)
+    } catch(err) {notice(err.message)}
+}
 function accessBar(p) {
   const bar = element("div","access")
   if (!p.editable && !p.suggestible) {
@@ -75,13 +124,13 @@ function accessBar(p) {
 
 // Permission checks here only shape the controls. The server enforces them.
 const canEdit = p => Boolean(p.editable || p.suggestible)
-function editPerson(target={}) {
+function editPerson(target={},done) {
   const p=people[current]
   if (!access || !canEdit(p)) return
   const snapshot=access, index=current
   openEditor({people,index,access,target,avatar,addRelative:startAdd,
     save:changes=>saveDetails(p,snapshot,changes),
-    done:()=>profile.querySelector(".access button")?.focus()})
+    done:done||(()=>profile.querySelector(".access button")?.focus())})
 }
 function startAdd(relation) {
   if (!access?.admin) return
@@ -116,16 +165,24 @@ async function createPerson(snapshot,addition) {
     if (!res.ok) throw Error(await res.text() || "Unable to add person. Check your tree access.")
     const {tree,example,...meta}=await res.json()
     if (access!==snapshot) return
+    const root=fan && filterMode==="all" && addition.anchor ? fan[0].id : null
     if(fan || filterMode!=="all") switchView(false,"all")
     clearLine()
     access={...meta,actor:tree.actor,admin:tree.admin,attach:tree.attach}
     people=tree.people
+    updateNumbering(meta,tree)
     configureAccount(access,people,tree.families)
     setMedia(tree,example,meta.id,true)
     scene=null
     origins.clear()
     savedLabel()
-    focusPerson(people.length-1)
+    if(root!==null) {
+      current=root
+      build(root)
+      center()
+      switchView(true)
+      focusPerson(people.length-1,false,false)
+    } else focusPerson(people.length-1)
     if(command.open) refresh()
   } finally { transfer(false) }
 }
@@ -151,6 +208,7 @@ async function saveDetails(p,snapshot,changes) {
       if(!next) return location.reload()
       Object.assign(person,next)
     }
+    updateNumbering(result,result.tree)
     configureAccount(access,people,result.tree.families)
     savedLabel()
     if(changes.links || changes.couples) {
@@ -387,14 +445,9 @@ function showProfile(name="Overview") {
       }
       if(e.place) row.append(element("div","",e.place))
       for(const item of e.fields||[]) row.append(element("small","field-text",`${item.label}: ${item.path==="FAMC.ADOP"?roleLabel(item.value):item.value}`))
-      const coord=(axis,positive,negative,max)=>{
-        const raw=e.fields?.find(f=>f.path===`PLAC.MAP.${axis}`)?.value
-        if(!raw || !/^[NSEW+-]?\s*\d+(?:\.\d+)?$/.test(raw)) return
-        const value=Number(raw.replace(positive,"").replace(negative,"-").replace(/\s/g,""))
-        if(Math.abs(value)<=max) return value
-      }
-      const lat=coord("LATI","N","S",90), lon=coord("LONG","E","W",180)
-      if(lat!==undefined && lon!==undefined) {
+      const point=coordinates(e)
+      if(point) {
+        const [lon,lat]=point
         const link=element("a","map-link","View on OpenStreetMap ↗")
         link.href=`https://www.openstreetmap.org/?mlat=${lat}&mlon=${lon}#map=13/${lat}/${lon}`
         link.target="_blank"
@@ -407,6 +460,7 @@ function showProfile(name="Overview") {
   }
   if(section==="Overview") {
     profile.append(accessBar(p))
+    if(access.admin) numberingPanel(p)
     const about=p.fields?.find(f=>group(f)==="Notes")
     if(about) { title("About"); profile.append(element("p","field-text",about.value)) }
     title("Names")
@@ -419,7 +473,7 @@ function showProfile(name="Overview") {
     if(p.aliases?.length && !p.names?.length) field("Also known as",p.aliases.join(" · "))
     title("Personal details")
     field("Sex",({F:"Female",M:"Male",X:"Other",U:"Unknown"})[p.sex] || p.sex)
-    for(const f of p.fields||[]) if(group(f)==="Overview") field(f.label,f.value)
+    for(const f of p.fields||[]) if(group(f)==="Overview" && f.path!=="_BFNUM" && !f.path.startsWith("REFN._BF")) field(f.label,f.value)
     for(const e of events) if(e.value && e.value!=="Y") field(e.label,e.value)
     title("Life events")
     timeline(events.filter(e=>e.tag==="BIRT" || e.tag==="DEAT" || e.date))
@@ -488,30 +542,43 @@ const pointers = new Map()
 let gesture, suppressClick = false
 
 let filterMode="all", fan=null, treeCamera
+function chooseSlot(anchor,kind) {
+  const dialog=$("fanSlot")
+  dialog.querySelector("h2").textContent="Add "+kind+" for "+people[anchor].name
+  dialog.querySelectorAll("button").forEach((button,i)=>button.onclick=()=>{
+    dialog.close()
+    if(i===2) return
+    focusPerson(anchor,false,false)
+    if(i===0) startAdd(kind)
+    else editPerson({pane:"Family",find:kind})
+  })
+  dialog.showModal()
+}
 function drawFan(root) {
-  fan=familyFan(people,root,{members:filterMode==="list"?members:null,birthOnly:filterMode==="bloodline"})
+  fan=familyFan(people,root,{editable:access?.admin,members:filterMode==="list"?members:null,birthOnly:filterMode==="bloodline"})
   graph.replaceChildren()
   cards.clear()
   const svg=document.createElementNS("http://www.w3.org/2000/svg","svg")
   svg.style.cssText="overflow:visible;width:1px;height:1px;position:absolute"
   graph.append(svg)
   const polar=(r,t)=>[r*Math.cos(t),r*Math.sin(t)]
-  for(const {id,depth,start,end,branch,down} of fan) {
-    const person=people[id], inner=100+(depth-1)*136, outer=inner+136
+  const partnerRing=fan.some(p=>p.partner)?1:0
+  for(const {id,depth,start,end,branch,down,partner,slot,anchor} of fan) {
+    const person=slot?{name:"+ Add "+slot}:people[id], inner=100+(depth-1)*136, outer=inner+136
     const group=document.createElementNS(svg.namespaceURI,"g")
-    group.dataset.id=id
-    const relation=down?["","Child","Grandchild","Great-grandchild"][depth]:["Center","Parent","Grandparent","Great-grandparent"][depth]
+    if(!slot) group.dataset.id=id
+    const relation=slot?"Add "+slot:partner?"Partner":down?["","Child","Grandchild","Great-grandchild"][depth-partnerRing]:["Center","Parent","Grandparent","Great-grandparent"][depth]
     group.dataset.relation=relation
     group.setAttribute("tabindex","0")
     group.setAttribute("role","button")
-    group.setAttribute("aria-label",person.name+" · "+relation+" · Center in fan")
+    group.setAttribute("aria-label",slot?relation+" for "+people[anchor].name:person.name+" · "+relation+" · Center in fan")
     const shape=document.createElementNS(svg.namespaceURI,depth?"path":"circle")
     if(depth) {
       const arc=+(end-start>Math.PI)
       shape.setAttribute("d",`M${polar(inner,start)} A${inner} ${inner} 0 ${arc} 1 ${polar(inner,end)} L${polar(outer,end)} A${outer} ${outer} 0 ${arc} 0 ${polar(outer,start)} Z`)
     } else shape.setAttribute("r",100)
     const palette=[["#80c8b2","#a5d9c5","#c7e9d8"],["#ebba82","#f4d09c","#f9e1bb"],["#91c8e3","#b4dbee","#d0eaf7"]]
-    shape.setAttribute("fill",down?["#bfa5e8","#d6c2f4","#e8dcfa"][depth-1]:depth?palette[branch%3][depth-1]:"#174e42")
+    shape.setAttribute("fill",slot?"#dde8e1":partner?"#88c9ce":down?["#bfa5e8","#d6c2f4","#e8dcfa","#efe6fc"][depth-1]:depth?palette[branch%3][depth-1]:"#174e42")
     group.append(shape)
     const [cx,cy]=depth?polar(inner+68,(start+end)/2):[0,0]
     const labelScale=depth?Math.min(1,(inner+68)*(end-start)/145):1
@@ -533,6 +600,11 @@ function drawFan(root) {
         text.setAttribute("lengthAdjust","spacingAndGlyphs")
       }
     })
+    if(slot) {
+      group.onclick=()=>chooseSlot(anchor,slot)
+      group.onkeydown=e=>{if(e.key==="Enter"||e.key===" "){e.preventDefault();chooseSlot(anchor,slot)}}
+      continue
+    }
     group.onclick=e=>focusPerson(id,true,e.detail===0)
     group.ondblclick=()=>{if(!suppressClick) focusPerson(id)}
     group.onkeydown=e=>{if(e.key==="Enter"||e.key===" "){e.preventDefault();focusPerson(id)}}
@@ -540,7 +612,7 @@ function drawFan(root) {
   for(const down of [false,true]) {
     const depth=fan.reduce((d,n)=>n.down===down?Math.max(d,n.depth):d,0)
     if(!depth) continue
-    const label=element("div","fan-direction"+(down?" below":""),down?"↓ Descendants":"↑ Ancestors")
+    const label=element("div","fan-direction"+(down?" below":""),down?"↓ Family":"↑ Ancestors")
     label.dataset.offset=(down?1:-1)*(100+136*depth)
     graph.append(label)
   }
@@ -775,6 +847,10 @@ function switchView(useFan,filter=filterMode) {
   updateLineControls()
 }
 $("treeView").onclick=()=>switchView(false)
+$("mapView").onclick=()=>{
+  const visible=filterMode==="list"?members:filterMode==="bloodline"?bloodline(people,current).nodes:null
+  openMap($("residences"),people,id=>focusPerson(id),id=>!visible || visible.has(id))
+}
 $("fanView").onclick=()=>switchView(true)
 $("allView").onclick=()=>setFilter("all")
 $("bloodlineView").onclick=()=>setFilter("bloodline")
@@ -978,7 +1054,7 @@ $("fullscreen").onclick = () => {
   setDetails(document.body.classList.contains("wide"))
 }
 document.addEventListener("keydown", e => {
-  if (e.key === "Escape" && !listMenu.matches(":popover-open") && !listDialog.open && !editorOpen() && !$("accountDialog").open && !document.querySelector(".photo-view[open]") && !command.open && !command.contains(e.target)) setDetails(false)
+  if (e.key === "Escape" && !$("codesDialog").open && !listMenu.matches(":popover-open") && !listDialog.open && !editorOpen() && !$("accountDialog").open && !document.querySelector(".photo-view[open]") && !command.open && !command.contains(e.target)) setDetails(false)
 })
 let lastWidth = canvas.clientWidth, lastHeight = canvas.clientHeight
 function resizeCanvas() {
@@ -1151,7 +1227,11 @@ function appendMatches(limit) {
     row.setAttribute("role", "option")
     row.tabIndex = -1
     const meta = row.querySelector("small")
-    if (meta.textContent !== people[id].id) meta.textContent += "  ·  " + people[id].id
+    const hit=codeHit(people[id],search.value)
+    const place=matchingPlace(people[id],search.value)
+    if(place) meta.textContent=place+" · "+meta.textContent
+    if(hit) meta.textContent=hit.label+"  ·  "+meta.textContent
+    else if (meta.textContent !== people[id].id) meta.textContent += "  ·  " + people[id].id
     batch.append(row)
   }
   results.append(batch)
@@ -1181,7 +1261,7 @@ command.addEventListener("click", e => {
   }
 })
 document.addEventListener("keydown", e => {
-  if (listDialog.open || $("accountDialog").open || editorOpen() || e.isComposing || document.querySelector(".photo-view[open]")) return
+  if ($("fanSlot").open || $("residences").open || $("codesDialog").open || listDialog.open || $("accountDialog").open || editorOpen() || e.isComposing || document.querySelector(".photo-view[open]")) return
   if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && e.key.toLowerCase() === "k") {
     e.preventDefault()
     if (!e.repeat) openCommand()
@@ -1229,6 +1309,7 @@ async function load(file, id) {
     setMedia(tree, example, snapshot.id)
     if(fan || filterMode!=="all") switchView(false,"all")
     people = tree.people
+    updateNumbering(snapshot,tree)
     loadList()
     configureAccount(access, people, tree.families)
     trail.length = 0

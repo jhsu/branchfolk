@@ -25,6 +25,7 @@ pub struct Association {
 
 @derive(std.Json)
 pub struct Kinship {
+    pub ordinal: u64 = 0
     pub person: u64
     pub role: str
     pub pedigree: str = ""
@@ -142,6 +143,12 @@ pub fn attribute_label(path: str) -> str {
         "FAMC.ADOP" => "Adopting parent"
         "UID" => "Unique identifier"
         "EXID" => "External identifier"
+        "_BFBIRTH" => "Birth order"
+        "_BFSEX" => "Same-sex sibling order"
+        "_BFNUM" => "Numbering system"
+        "REFN._BFID" => "Numbering system ID"
+        "REFN._BFKEEP" => "Accepted calculation"
+        "REFN._BFOLD" => "Previous code"
         "REFN" => "Reference"
         "EXID.TYPE" => "Identifier type"
         "REFN.TYPE" => "Reference type"
@@ -181,7 +188,7 @@ priv fn read_event(mut events: Vec<LifeEvent>, level: u64, section: str, path: s
 
 // Sort common GEDCOM dates using the start of a range. Never overwrite
 // qualifiers, alternate calendars or the literal date supplied by the author.
-priv fn date_key(date: str) -> u64 {
+pub fn date_key(date: str) -> u64 {
     let month: u64 = 0
     let day: u64 = 0
     let months: Vec<str> = ["JAN","FEB","MAR","APR","MAY","JUN","JUL","AUG","SEP","OCT","NOV","DEC"]
@@ -228,7 +235,7 @@ pub fn timeline(p: Person) -> Vec<LifeEvent> {
 
 // Imported geographic strings stay intact, including unrecognized formats.
 // Build an external link only from a validated pair of decimal coordinates.
-priv fn coordinate(raw: str, lat: bool) -> str {
+pub fn coordinate(raw: str, lat: bool) -> str {
     if raw.is_empty() || raw.len() > 24 { return "" }
     let minus = raw.starts_with(if lat { "S" } else { "W" }) || raw.starts_with("-")
     let positive = raw.starts_with(if lat { "N" } else { "E" }) || raw.starts_with("+")

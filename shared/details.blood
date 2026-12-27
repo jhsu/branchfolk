@@ -19,7 +19,7 @@ pub struct Details {
     pub events: Vec<LifeEvent> = []
 }
 
-priv fn core_details(p: Person) -> Details {
+pub fn core_details(p: Person) -> Details {
     Details {
         name: p.name.clone(), birth: p.birth.clone(), birthplace: p.birthplace.clone(),
         death: p.death.clone(), deathplace: p.deathplace.clone(),
@@ -172,6 +172,11 @@ priv fn apply_profile(mut p: Person, d: Details) -> str {
     if p.birthplace != d.birthplace.trim() && std.json.encode(birth) == std.json.encode(p.birth_fields) { birth = current_fields(birth,false,true) }
     if p.deathplace != d.deathplace.trim() && std.json.encode(death) == std.json.encode(p.death_fields) { death = current_fields(death,false,true) }
     if !clean_fields(mut fields) || !clean_fields(mut birth) || !clean_fields(mut death) { return "Check the person fields and text lengths." }
+    // An inconsistent imported rank must not prevent unrelated profile edits.
+    let before = p.fields.filter { f => f.path == "_BFBIRTH" || f.path == "_BFSEX" }
+    let after = fields.filter { f => f.path == "_BFBIRTH" || f.path == "_BFSEX" }
+    let issue = validate_numbering(fields,std.json.encode(before) != std.json.encode(after))
+    if !issue.is_empty() { return issue }
     if !d.deceased && !death.is_empty() { return "Check Deceased or clear the death details." }
     let aliases: Vec<str> = []
     for n in mut names {

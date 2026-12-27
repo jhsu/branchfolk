@@ -1,4 +1,5 @@
 import {make,action,card,choice,input,dateInput,placeInput,fields,eventFields,identifierFields,nameCard,eventPicker,shared,coupleEvents,events} from "./person-form.js"
+import {numberingEditor} from "./numbering.js"
 import {findPeople} from "./find.js"
 
 const dialog=document.getElementById("editor")
@@ -273,7 +274,7 @@ export function openEditor({people,index,access,relation="",target={},avatar,sav
   function personSearch(name,allowed,choose) {
     const box=make("div","person-search"), query=input(box,name), results=make("div")
     query.type="search"
-    query.placeholder="Name, birth date or record ID"
+    query.placeholder="Name, family code or place"
     box.hidden=true
     box.append(results)
     function draw() {
@@ -325,7 +326,8 @@ export function openEditor({people,index,access,relation="",target={},avatar,sav
   // Notes & sources
   const other=pane("Notes & sources")
   let notes, sources, ids
-  const personal=p.fields||[]
+  const numbering=admin ? numberingEditor(pane("Numbering"),people,index,access.numbering,adding) : null
+  const personal=numbering?.other || p.fields || []
   const noteItems=personal.filter(f=>["NOTE","SNOTE"].includes(f.path)), sourceItems=personal.filter(f=>f.path==="SOUR"||f.path.startsWith("SOUR."))
   const rest=personal.filter(f=>!noteItems.includes(f) && !sourceItems.includes(f))
   if(admin) {
@@ -357,7 +359,7 @@ export function openEditor({people,index,access,relation="",target={},avatar,sav
       death:dead ? death.date.read() : "",deathplace:dead ? death.where.value : "",death_fields:dead ? death.extra.read() : [],
       names:[...names].map(row=>row.read()).filter(n=>n.text.trim()||n.parts.length),
       events:[...own.values()].filter(row=>!row.partner?.value).map(row=>row.read()),
-      fields:[...(ids?.read()||[]),...(notes?.read()||[]),...(sources?.read()||[])]}
+      fields:[...(numbering?.read()||[]),...(ids?.read()||[]),...(notes?.read()||[]),...(sources?.read()||[])]}
   }
   function relations() {
     return {links:[...links.values()],couples:[
@@ -445,6 +447,7 @@ export function openEditor({people,index,access,relation="",target={},avatar,sav
   if(!dialog.open) dialog.showModal()
 
   show(target.pane||"Basics")
+  if(target.newRegister) form.querySelector("[data-new-register]")?.click()
   changed()
   if(target.event) {
     const box=opened.get(target.event)

@@ -1,0 +1,180 @@
+namespace desktop
+
+priv fn refresh_codes(mut s: State) {
+    s.registers = if s.tree.admin { shared.registers(s.tree) } else { [] }
+}
+
+priv struct CodeRecord {
+    first: u64
+    end: u64
+    code: str = ""
+    accepted: str = ""
+}
+
+priv fn code_record(fields: Vec<shared.Attribute>, system: shared.Numbering) -> CodeRecord {
+    let n = fields.len()
+    for i in 0..n {
+        if fields[i].path != "REFN" { continue }
+        let end = i+1
+        let id = ""
+        let name = ""
+        let accepted = ""
+        while end < n && fields[end].path.starts_with("REFN.") {
+            let f = fields[end]
+            if f.path == "REFN._BFID" { id = f.value.clone() }
+            if f.path == "REFN.TYPE" { name = f.value.clone() }
+            if f.path == "REFN._BFKEEP" { accepted = f.value.clone() }
+            end += 1
+        }
+        if id == system.id || (id.is_empty() && name == system.name) {
+            return CodeRecord { first: i, end: end, code: fields[i].value.clone(), accepted: move accepted }
+        }
+    }
+    CodeRecord { first: n, end: n }
+}
+
+priv fn set_code(mut fields: Vec<shared.Attribute>, system: shared.Numbering, calculated: str, keep: bool) {
+    let old = code_record(fields,system)
+    let code = if keep { old.code.clone() } else { calculated.clone() }
+    if code.is_empty() { return }
+    let next = fields.slice(0,old.first)
+    for pair in [["REFN",code.clone()],["REFN.TYPE",system.name.clone()],["REFN._BFID",system.id.clone()]] {
+        next.push(shared.Attribute { path: pair[0].clone(), label: shared.attribute_label(pair[0]), value: pair[1].clone() })
+    }
+    if keep { next.push(shared.Attribute { path: "REFN._BFKEEP", label: "Accepted calculation", value: calculated.clone() }) }
+    for i in old.first..old.end {
+        if fields[i].path == "REFN._BFOLD" { next.push(fields[i].clone()) }
+    }
+    if !old.code.is_empty() && old.code != code {
+        next.push(shared.Attribute { path: "REFN._BFOLD", label: "Previous code", value: old.code.clone() })
+    }
+    for i in old.end..fields.len() { next.push(fields[i].clone()) }
+    fields = move next
+}
+
+// Rebuild from the saved reference so typing does not create one history entry per keystroke.
+priv fn edit_code(mut s: State, index: u64, text: str) {
+    let system = s.registers[index].system.clone()
+    let original = s.tree.people[s.focus].fields.clone()
+    let saved = code_record(original,system)
+    let current = code_record(s.draft.fields,system)
+    let fields = s.draft.fields.slice(0,current.first)
+    if !text.is_empty() {
+        for i in saved.first..saved.end { fields.push(original[i].clone()) }
+        if saved.code != text { set_code(mut fields,system,text,false) }
+    }
+    for i in current.end..s.draft.fields.len() { fields.push(s.draft.fields[i].clone()) }
+    s.draft.fields = move fields
+}
+
+priv fn new_register(mut s: State, partner: u64) {
+    let p = s.tree.people[s.focus]
+    let key = if p.uid.is_empty() { p.id.clone() } else { p.uid.clone() }
+    let id = "bf-$key-${p.version}-${s.draft.fields.len()}"
+    let d = shared.Numbering { id: move id, name: "Family register", algorithm: "generation-v1", partner: s.tree.people[partner].id.clone() }
+    s.draft.fields.push(shared.Attribute { path: "_BFNUM", label: "Numbering system", value: std.json.encode(d) })
+}
+
+priv fn numbering_form(s: State, mut v: ui.View<Msg>, muted: ui.StyleId) {
+    v.text("hint","Leave order blank to use dates or GEDCOM child order. Changes can affect descendants.",muted)
+    for key in ["_BFBIRTH","_BFSEX"] {
+        let found = false
+        for i in 0..s.draft.fields.len() {
+            let f = s.draft.fields[i]
+            if f.path == key {
+                detail_field(mut v,key,f.label,f.value,.Attribute { index: i, line: 0 },muted)
+                found = true
+            }
+        }
+        if !found { press(mut v,key,"+ ${shared.attribute_label(key)}",.Form(.Choose(key.clone()))) }
+    }
+    if !s.adding.is_empty() { return }
+    for j in 0..s.registers.len() {
+        let r = s.registers[j]
+        let old = code_record(s.draft.fields,r.system)
+        let code = r.codes[s.focus].clone()
+        let issue = r.issues[s.focus].clone()
+        if old.code.is_empty() && code.is_empty() && issue.is_empty() && code_record(s.tree.people[s.focus].fields,r.system).code.is_empty() { continue }
+        v.text("system$j",r.system.name,ui.StyleId.none())
+        if !issue.is_empty() { v.text("issue$j",issue,muted) }
+        detail_field(mut v,"recorded$j","Recorded code",old.code,.FamilyCode(j),muted)
+        for k in old.first..old.end {
+            if s.draft.fields[k].path == "REFN._BFOLD" { v.text("past$k","Previous: ${s.draft.fields[k].value}",muted) }
+        }
+        if !code.is_empty() {
+            v.text("calculated$j","Calculated from saved details: $code",muted)
+            if code != old.code {
+                press(mut v,"use$j","Use calculated",.Form(.Resolve { index: j, keep: false }))
+                if !old.code.is_empty() && old.accepted != code { press(mut v,"keep$j","Keep recorded",.Form(.Resolve { index: j, keep: true })) }
+                else if !old.code.is_empty() { v.text("kept$j","Recorded code kept",muted) }
+            }
+        }
+    }
+    v.text("founders","The founding couple’s shared children start the first generation.",muted)
+    for i in 0..s.draft.fields.len() {
+        let f = s.draft.fields[i]
+        if f.path != "_BFNUM" { continue }
+        let .Ok(d) = try std.json.decode<shared.Numbering>(f.value) else { continue }
+        let partner = for p in s.tree.people { if p.id == d.partner { break p.name.clone() } } else { d.partner.clone() }
+        detail_field(mut v,"name$i","Register name · partner $partner",d.name,.SystemName(i),muted)
+        detail_field(mut v,"letter$i","First child generation (A–Z)",d.start,.StartLetter(i),muted)
+        press(mut v,"remove$i","Remove system (keep references)",.Form(.Remove(i)))
+    }
+    if s.registers.len() < 16 {
+        for i in code_partners(s.tree,s.focus) {
+            press(mut v,"partner$i","+ Start register with ${s.tree.people[i].name}",.Form(.Found(i)))
+        }
+    }
+}
+
+priv fn change_definition(mut s: State, i: u64, start: bool, move text: str) {
+    let .Ok(d) = try std.json.decode<shared.Numbering>(s.draft.fields[i].value) else { return }
+    if start { d.start = move text } else { d.name = move text }
+    s.draft.fields[i].value = std.json.encode(d)
+}
+
+priv fn compact_code(text: str) -> str {
+    std.text.lower(text).replace(" ","").replace("-","").replace("–","").replace("‑","").replace("—","")
+}
+
+priv struct CodeHit {
+    score: u64 = 4
+    label: str = ""
+}
+
+// A path without its final sex rank identifies the person before their descendants.
+priv fn code_hit(person: shared.Person, id: u64, registers: Vec<shared.Register>, key: str) -> CodeHit {
+    let best = CodeHit {}
+    if key.is_empty() { return best }
+    for r in registers {
+        let recorded = code_record(person.fields,r.system).code
+        for code in [recorded.clone(), r.codes[id].clone()] {
+            if code.is_empty() { continue }
+            let full = compact_code(code)
+            if !full.starts_with(key) { continue }
+            let rest = full[key.len()..full.len()].clone()
+            let score: u64 = 3
+            if rest.is_empty() { score = 0 }
+            else if rest.byte(0) < '0' || rest.byte(0) > '9' {
+                score = 2
+                if (rest.starts_with("s") || rest.starts_with("d")) && (std.num.parse_u64(rest[1..rest.len()]) ?? 0) > 0 {
+                    score = 1
+                }
+            }
+            if score < best.score {
+                let source = if !recorded.is_empty() && recorded != r.codes[id] {
+                    if code == recorded { " · recorded" } else { " · calculated" }
+                } else { "" }
+                best = CodeHit { score: score, label: "$code$source · ${r.system.name}" }
+            }
+        }
+    }
+    for field in person.fields {
+        if field.path != "REFN" { continue }
+        let code = compact_code(field.value)
+        if !code.starts_with(key) { continue }
+        let rank: u64 = if code == key { 0 } else { 3 }
+        if rank < best.score { best = CodeHit { score: rank, label: "${field.value} · Reference" } }
+    }
+    best
+}

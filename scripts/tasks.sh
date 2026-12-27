@@ -12,7 +12,8 @@ desktop() {
 tests() {
   blood test
   server
-  bun test apps/web
+  bun test apps/web apps/mcp
+  (cd apps/mcp && bun run check)
 }
 verify() {
   tests
@@ -33,6 +34,7 @@ case "$task" in
     command -v docker >/dev/null || echo "Docker is required for Cloudflare stack tests and deploys." >&2
     node -e 'if(parseInt(process.versions.node)<24) throw Error("Node 24+ required")'
     blood pkg fetch
+    (cd apps/mcp && bun install --frozen-lockfile)
     (cd infrastructure/cloudflare && bun install --frozen-lockfile)
     ;;
   dev:web) server; exec dist/family-server ;;

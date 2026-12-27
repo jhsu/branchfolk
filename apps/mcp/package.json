@@ -1,0 +1,17 @@
+{
+  "name": "@branchfolk/mcp",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "start": "bun server.ts",
+    "check": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "1.32.3",
+    "zod": "4"
+  },
+  "devDependencies": {
+    "@types/bun": "^1.5.0",
+    "typescript": "5"
+  }
+}

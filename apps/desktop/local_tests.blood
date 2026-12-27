@@ -215,3 +215,32 @@ test "co-parents are saved with a child and server relationship changes reach a 
         assert saved.tree.people[1].name == "Benedict" && saved.local.pending == 0
     }
 }
+
+test "numbering draft survives SQLite reload and resolves a recorded discrepancy" {
+    provide { std.sys.Host, database.Native } {
+        let temp = std.r#test.TempDir.with_prefix("numbering")?
+        defer temp.close_quiet()
+        let path = std.path.join(temp.path(),"people.ged")
+        std.sys.write_text(path,"0 HEAD\n1 GEDC\n2 VERS 7.0\n0 @A@ INDI\n1 NAME Ada\n0 @B@ INDI\n1 NAME Ben\n0 @C@ INDI\n1 NAME Cat\n1 SEX F\n1 REFN A2d1\n2 TYPE Register\n0 @F@ FAM\n1 HUSB @B@\n1 WIFE @A@\n1 CHIL @C@\n0 TRLR")?
+        let s = open_local(temp.path(),"",path,"")?
+        begin_edit(mut s)
+        s.form = FormPage { name: "Numbering" }
+        edit_form(mut s,.Found(1))
+        change_definition(mut s,0,false,"Register")
+        assert save_local(mut s)?.is_empty()
+        let t = open_local(temp.path(),"","",s.local.id)?
+        assert t.registers[0].codes[2] == "A1d1"
+        t.focus = 2
+        begin_edit(mut t)
+        edit_form(mut t,.Resolve { index: 0, keep: true })
+        assert code_record(t.draft.fields,t.registers[0].system).accepted == "A1d1"
+        edit_form(mut t,.Resolve { index: 0, keep: false })
+        assert save_local(mut t)?.is_empty()
+        let saved = open_local(temp.path(),"","",s.local.id)?
+        assert saved.tree.people[2].fields[0].value == "A1d1"
+        assert saved.tree.people[2].fields[3].value == "A2d1"
+        let finder = Finder {}
+        search_names(mut finder, saved.tree, saved.registers, "a1d1")
+        assert finder.results.len() == 1 && finder.results[0] == 2
+    }
+}

@@ -298,16 +298,19 @@ export function bloodline(people,root) {
 
 // Upper and lower fans share one center. Each child inherits part of its
 // parent's arc, so descendants remain grouped even across households.
-export function familyFan(people,root,{members,birthOnly=false}={}) {
+export function familyFan(people,root,{members,birthOnly=false,editable=false}={}) {
   function relatives(id,down) {
     return (down?people[id].children:people[id].parents).filter(p=>people[p] && p!==id &&
       (!members || members.has(p)) && (!birthOnly || (down?birthParent(people[p],id):birthParent(people[id],p))))
   }
+  const slots=editable && !members && !birthOnly
+  const partners=birthOnly?[]:(people[root].partners||[]).filter(id=>people[id] && id!==root && (!members || members.has(id)))
   const sectors=[]
   function visit(id,depth,start,end,branch,path,down) {
     if(depth || !down) sectors.push({id,depth,start,end,branch,down})
     if(depth===3) return
     const ids=relatives(id,down).filter(p=>!path.includes(p))
+    if(slots && !down) while(ids.length<2) ids.push(null)
     if(!ids.length) return
     // Reserve extra space for sibling groups in the next visible ring.
     const weights=ids.map(p=>down && depth<2?Math.max(2,relatives(p,true).length):1)
@@ -316,15 +319,41 @@ export function familyFan(people,root,{members,birthOnly=false}={}) {
     ids.forEach((p,i)=>{
       const left=start+(end-start)*used/total
       used+=weights[i]
-      visit(p,depth+1,left,start+(end-start)*used/total,depth?branch:i,[...path,id],down)
+      const right=start+(end-start)*used/total
+      if(p===null) sectors.push({anchor:id,slot:"parent",depth:depth+1,start:left,end:right,down})
+      else visit(p,depth+1,left,right,depth?branch:i,[...path,id],down)
     })
   }
   const parents=relatives(root,false), children=relatives(root,true)
-  const degrees=!children.length?60:!parents.length?180:children.length>=3?135:100
+  const degrees=!children.length && !partners.length && !slots?60:!parents.length?180:children.length>=3?135:100
   const split=Math.PI/2-degrees*Math.PI/360
   // Keep the lower fan wide enough for siblings; leave two blank seams.
   const upper=children.length && parents.length ? split-Math.PI/14 : split
   visit(root,0,-Math.PI-upper,upper,0,[],false)
-  visit(root,0,split,Math.PI-split,0,[],true)
+  if(!partners.length && !slots) visit(root,0,split,Math.PI-split,0,[],true)
+  else {
+    // Keep children with their recorded co-parent. An unmatched child has
+    // its own sector rather than implying a relationship to a partner.
+    const groups=partners.map(id=>({id,kids:[]}))
+    const other={kids:[]}
+    for(const child of children) (groups.find(g=>people[child].parents.includes(g.id))||other).kids.push(child)
+    if(other.kids.length || !groups.length) groups.push(other)
+    if(slots && !children.length) groups[0].kids.push(null)
+    const width=g=>Math.max(1,g.kids.length)
+    const step=(Math.PI-2*split)/groups.reduce((sum,g)=>sum+width(g),0)
+    let left=split
+    for(const group of groups) {
+      const end=left+step*width(group)
+      if(group.id!==undefined || (slots && !partners.length))
+        sectors.push({id:group.id,anchor:root,slot:group.id===undefined?"partner":null,partner:true,depth:1,start:left,end,down:true})
+      group.kids.forEach((id,i)=>{
+        const start=left+i*step
+        if(id===null) sectors.push({slot:"child",anchor:root,depth:2,start,end:start+step,down:true})
+        else visit(id,1,start,start+step,i,[root],true)
+      })
+      left=end
+    }
+    for(const part of sectors) if(part.down && !part.partner && !part.slot) part.depth++
+  }
   return sectors
 }

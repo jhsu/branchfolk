@@ -33,6 +33,7 @@
     <button id="back" aria-label="Back" title="Back">←</button>
     <button id="home" aria-label="First person" title="First person"><svg viewBox="0 0 24 24"><path d="m3 11 9-8 9 8v10h-7v-7h-4v7H3Z"/></svg></button>
     <button id="find" aria-haspopup="dialog" aria-keyshortcuts="Control+k Meta+k"><svg viewBox="0 0 24 24"><circle cx="10" cy="10" r="7"/><path d="m15 15 6 6"/></svg>Find person <kbd>Ctrl K</kbd></button>
+    <button id="codes" hidden aria-haspopup="dialog">Codes</button>
     <button id="addPerson" hidden>+ Add person</button>
   </nav>
   <div id="canvas" tabindex="0" aria-label="Family tree. Arrow keys pan, plus and minus zoom, F fits the tree."><div id="graph"></div></div>
@@ -41,6 +42,7 @@
       <span>View</span>
       <button id="treeView" aria-pressed="true">Tree</button>
       <button id="fanView" aria-pressed="false">Fan</button>
+      <button id="mapView" aria-haspopup="dialog">Map</button>
     </div>
     <div class="filters" role="group" aria-label="Filter">
       <span>Filter</span>
@@ -70,6 +72,7 @@
 </section>
 <aside id="profile" aria-label="Person details"></aside>
 </main>
+<dialog id="codesDialog" aria-label="Family codes"></dialog>
 <dialog id="command" aria-labelledby="commandTitle">
   <div class="commandHead"><strong id="commandTitle">Find person</strong><button id="dismiss" aria-label="Close search">Esc</button></div>
   <input id="search" type="search" placeholder="Type a name or initials…" aria-label="Find person" role="combobox" aria-controls="results" aria-expanded="true" aria-autocomplete="list" autocomplete="off" autofocus>
@@ -97,5 +100,7 @@
 </dialog>
 <dialog id="editor" aria-labelledby="editorTitle"></dialog>
 <dialog id="accountDialog" aria-labelledby="accountTitle"></dialog>
+<dialog id="fanSlot"><h2></h2><button class="primary">Add new person</button> <button>Link existing person</button> <button>Cancel</button></dialog>
+<dialog id="residences" aria-label="Residence map"></dialog>
 </body>
 </html>

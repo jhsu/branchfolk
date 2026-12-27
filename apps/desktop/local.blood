@@ -80,6 +80,7 @@ priv fn load_local(root: str, owner: str, file: str, existing: str, source: [u8]
     }
     if tree.people.is_empty() { tree = database.load(local.id,true)? }
     local.pending = std.num.parse_u64(database.one("SELECT count(*) FROM pending JOIN changes USING(operation) WHERE tree=?", [local.id.clone()])?) ?? 0
+    local.pending += pending_links(local)?
     overlay(mut tree,mut local)?
     read_members(mut local,tree)?
     database.commit()?
@@ -111,6 +112,7 @@ priv fn save_local(mut s: State) -> str needs { database.Native, std.sys.Random,
     s.tree.people[i] = tree.people[i].clone()
     s.tree.people[i].media = move refs
     shared.refresh_lineage(mut s.tree)
+    refresh_codes(mut s)
     s.local.pending += 1
     ""
 }
@@ -165,6 +167,7 @@ priv fn save_addition(mut s: State) -> str needs { database.Native, std.sys.Rand
     database.commit()?
     let _ = shared.add_person(mut s.tree,a)
     s.tree.people[n].uid = move uid
+    refresh_codes(mut s)
     if !id.is_empty() {
         s.tree.people[n].version = 1
         for i in 0..n { if s.tree.people[i].id == a.anchor || a.parents.contains(s.tree.people[i].id) { s.tree.people[i].version += 1 } }
@@ -172,9 +175,14 @@ priv fn save_addition(mut s: State) -> str needs { database.Native, std.sys.Rand
     s.local.generation = move generation
     s.local.pending += 1
     s.adding = ""
-    switch_view(mut s,false)
     s.graph = layout(s.tree,n,s.sideways)
-    select_person(mut s,n,true,true)
+    if s.fan.is_empty() { select_person(mut s,n,true,true) }
+    else {
+        let root = s.fan[0].id
+        s.tree_camera = .None
+        root_fan(mut s,root)
+        select_person(mut s,n,false,false)
+    }
     s.gallery.dirty = true
     ""
 }

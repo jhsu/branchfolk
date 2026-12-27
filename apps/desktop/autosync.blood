@@ -18,7 +18,7 @@ priv fn schedule_sync(mut s: State, mut cmds: ui.Cmds<Msg>) {
 
 priv fn pending_copy(s: State, unrestricted: bool) -> Option<Choice> needs { database.Native } fails { std.sys.IoError } {
     let query = "SELECT c.key FROM copies c WHERE c.profile=? AND ("
-    query.push("((c.linked IS NULL OR ?='yes') AND EXISTS(SELECT 1 FROM uploads WHERE scope=coalesce(c.linked,c.key) AND pending=1)) OR ")
+    query.push("((c.linked IS NULL OR ?='yes') AND (EXISTS(SELECT 1 FROM uploads WHERE scope=coalesce(c.linked,c.key) AND pending=1) OR EXISTS(SELECT 1 FROM relative_links WHERE scope=coalesce(c.linked,c.key)))) OR ")
     query.push("(c.linked IS NULL AND EXISTS(SELECT 1 FROM drafts WHERE key=c.key)) OR ")
     query.push("(?='yes' AND c.linked IN (SELECT tree FROM changes JOIN pending USING(operation)))) ")
     query.push("ORDER BY c.key<=?,c.key")
@@ -132,11 +132,16 @@ priv fn auto_apply(mut s: State, mut row: Choice, replica: shared.Replica) needs
         }
     }
     if current {
+        refresh_codes(mut s)
         let query = s.query.clone()
         filter_directory(mut s,move query)
+        if !s.fan.is_empty() {
+            let root = s.fan[0].id
+            root_fan(mut s,root)
+        }
         if s.finder.open {
             let text = s.finder.query.clone()
-            search_names(mut s.finder,s.tree,move text)
+            search_slot(mut s,move text)
         }
     }
     if s.connection.offline { s.connection.offline = false; s.connection.notice = "" }

@@ -164,6 +164,11 @@ priv fn launch(move state: State) -> u8 needs { ui.WindowHost, std.sys.Fs, std.s
                 if !s.picker.open && !s.editing {
                     edit_member(mut s,s.lists.index,i) catch { std.sys.IoError { .. } => s.list_error = "Could not save list membership." }
                 }
+            } else if msg is .ShowMap {
+                open_atlas(mut s,std.sys.Fs.read_text("apps/web/world.tsv") ?? "")
+            } else if msg is .ConfirmLink {
+                let error = save_link(mut s) catch { std.sys.IoError { .. } => "Could not save link. Reopen the tree." }
+                s.finder.error = move error
             } else if msg is .SaveDetails {
                 if s.editing {
                     s.edit_error = save_local(mut s) catch { std.sys.IoError { .. } => "Save failed. Reopen the tree." }

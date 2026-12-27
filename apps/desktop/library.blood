@@ -61,6 +61,7 @@ priv fn delete_local(root: str, id: str) -> bool needs { database.Native, std.sy
     let allowed = database.one("SELECT id FROM trees WHERE id=? AND owner='' AND NOT EXISTS(SELECT 1 FROM copies WHERE linked=trees.id)",[id.clone()])?
     if allowed.is_empty() { return false }
     database.exec("DELETE FROM pending WHERE operation IN (SELECT operation FROM changes WHERE tree=?)",[id.clone()])?
+    database.exec("DELETE FROM relative_links WHERE scope=?",[id.clone()])?
     database.exec("DELETE FROM uploads WHERE scope=?",[id.clone()])?
     for table in ["changes","people","media","originals","folders"] {
         database.exec("DELETE FROM $table WHERE tree=?",[id.clone()])?

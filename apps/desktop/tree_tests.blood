@@ -169,15 +169,16 @@ test "native fan selects on click, recenters on double click and preserves the t
         if i == 0 { assert s.fan[0].id == 0 && s.history.is_empty() }
         let _ = w.step_with(s,mut sh,ui.OutlineText {},draw)
     }
-    assert s.fan.len() == 2 && s.fan[0].id == 1
-    assert s.fan[1].down && s.fan[1].id == 0
+    assert s.fan.len() == 3 && s.fan[0].id == 1
+    assert s.fan[1].partner && s.fan[1].id == 2
+    assert s.fan[2].down && s.fan[2].depth == 2 && s.fan[2].id == 0
     assert (s.history.pop() ?? 99) == 0
     switch_view(mut s,false)
     assert s.fan.is_empty() && s.graph.nodes[1].x == -400.0
     switch_view(mut s,true)
     assert s.fan[0].id == 1
     let cx = box.x+box.w*0.5
-    let cy = box.y+box.h*0.5+160.0*cam.scale
+    let cy = box.y+box.h*0.5+304.0*view_camera(s,ui.Size { w: box.w,h: box.h }).scale
     for i in 0..2 {
         let _ = w.step_with(s,mut sh,ui.OutlineText {},draw)
         w.input_with(mut s,.Down { x: cx,y: cy },draw,dispatch)

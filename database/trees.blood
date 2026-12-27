@@ -82,7 +82,10 @@ pub fn load(id: str, media: bool) -> shared.Tree needs { Native } fails { std.sy
     for row in rows("SELECT record FROM people WHERE tree=? ORDER BY position", [id.clone()])? {
         tree.people.push(decode<shared.Person>(row)?)
     }
-    for p in mut tree.people { shared.mark_witnessed(mut p) }
+    for p in mut tree.people {
+        shared.migrate_orders(mut p)
+        shared.mark_witnessed(mut p)
+    }
     shared.derive_lineage(mut tree)
     if media {
         for row in rows("SELECT record FROM media WHERE tree=? ORDER BY position", [id.clone()])? {

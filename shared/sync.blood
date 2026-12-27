@@ -26,7 +26,31 @@ pub struct Patch {
 }
 
 @derive(std.Json)
+pub struct RelativeLink {
+    pub anchor: str
+    pub other: str
+    pub kind: str
+}
+
+pub fn linked(tree: Tree, link: RelativeLink) -> bool {
+    let .Some(i) = xref_index(tree,link.anchor) else { return false }
+    let .Some(j) = xref_index(tree,link.other) else { return false }
+    match link.kind {
+        "parent" => tree.people[i].parents.contains(j)
+        "partner" => tree.people[i].partners.contains(j)
+        "child" => tree.people[i].children.contains(j)
+        _ => false
+    }
+}
+
+pub fn xref_index(tree: Tree, id: str) -> Option<u64> {
+    for i in 0..tree.people.len() { if tree.people[i].id == id { return .Some(i) } }
+    .None
+}
+
+@derive(std.Json)
 pub struct Pull {
+    pub links: Vec<RelativeLink> = []
     pub additions: Vec<Addition> = []
     pub account: str
     pub id: str

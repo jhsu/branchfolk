@@ -200,3 +200,28 @@ test("fan filters follow visible links, including birth status in both direction
   expect(familyFan(people,0,{birthOnly:true}).map(n=>n.id)).toEqual([0,1,3,4])
   expect(familyFan(people,0,{members:new Set([0,2,3,5])}).map(n=>n.id)).toEqual([0,2,5])
 })
+
+test("editable fan slots attach to the closest known person and respect filters",()=>{
+  const people=family([[1],[]])
+  const fan=familyFan(people,0,{editable:true})
+  expect(fan.filter(n=>n.slot).map(n=>[n.anchor,n.slot])).toEqual([
+    [1,"parent"],[1,"parent"],[0,"parent"],[0,"partner"],[0,"child"]
+  ])
+  for(const options of [{},{editable:true,birthOnly:true},{editable:true,members:new Set([0])}])
+    expect(familyFan(people,0,options).some(n=>n.slot)).toBe(false)
+})
+
+test("partner sectors cover only their shared children and retain three generations",()=>{
+  const people=family([[],[],[],[0,2],[0,1],[0],[4],[6]])
+  people[0].partners=[1,2]
+  const fan=familyFan(people,0)
+  const part=id=>fan.find(n=>n.id===id)
+  for(const [partner,child] of [[1,4],[2,3]]) {
+    expect(part(partner).depth).toBe(1)
+    expect(part(child).depth).toBe(2)
+    expect(part(child).start).toBeCloseTo(part(partner).start)
+    expect(part(child).end).toBeCloseTo(part(partner).end)
+  }
+  expect(part(5).start).toBeGreaterThanOrEqual(part(2).end)
+  expect(part(7).depth).toBe(4)
+})

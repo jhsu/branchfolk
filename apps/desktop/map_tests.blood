@@ -1,0 +1,31 @@
+namespace desktop
+
+test "residence map resolves only unambiguous cities for living people and highlights coordinates" {
+    provide { std.sys.Host } {
+        let s = initial(shared.parse("0 HEAD\n1 GEDC\n2 VERS 7.0\n0 @a@ INDI\n1 NAME Jane\n1 RESI\n2 DATE FROM JUL 2020\n2 PLAC Portland, Oregon\n1 RESI\n2 DATE MAY 2020\n2 PLAC London\n1 RESI\n2 DATE FROM 2021 TO 2023\n2 PLAC Paris\n0 @b@ INDI\n1 RESI\n2 PLAC Portland\n0 @c@ INDI\n1 RESI\n2 PLAC Cork\n1 DEAT Y\n0 @d@ INDI\n1 BIRT\n2 PLAC Boston\n0 @e@ INDI\n1 RESI\n2 PLAC Home\n3 MAP\n4 LATI S12\n4 LONG W20\n0 TRLR"))
+        open_atlas(mut s,std.sys.Fs.read_text("apps/web/world.tsv")?)
+        assert !s.atlas.land.is_empty()
+        assert s.atlas.homes.len() == 3
+        assert s.atlas.homes[0].place == "Portland, Oregon" && s.atlas.homes[0].point.is_some()
+        assert s.atlas.homes[1].point.is_none()
+        let .Some(pt) = s.atlas.homes[2].point else { assert false; return }
+        assert pt.x == 160.0 && pt.y == 102.0
+        let sh = ui.Window.headless(.Dark)
+        let w = ui.Scene.open<Msg>(256,1220.0,820.0)
+        let _ = w.step_with(s,mut sh,ui.OutlineText {},draw)
+        assert w.rect_of(ui.key("window").child("atlas").child("world")).is_some()
+    }
+}
+
+test "finder and directory rank display names before alternate names, places and record IDs" {
+    let s = initial(shared.Tree { people: [
+        shared.Person { id: "a",name: "Alice", names: [shared.PersonalName { text: "Cork" }] },
+        shared.Person { id: "b",name: "Cork" },
+        shared.Person { id: "Cork",name: "Jane" },
+        shared.Person { id: "d",name: "Ava",events: [shared.LifeEvent { tag: "RESI", place: "Cork, Ireland" }] }
+    ] })
+    filter_directory(mut s,"cork")
+    assert s.matches.len() == 4 && s.matches[0] == 1 && s.matches[1] == 0 && s.matches[2] == 3
+    search_names(mut s.finder,s.tree,s.registers,"Ireland")
+    assert s.finder.results.len() == 1 && s.finder.results[0] == 3
+}
