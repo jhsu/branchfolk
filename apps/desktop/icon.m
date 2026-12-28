@@ -15,7 +15,10 @@ uint64_t family_bundle_resources(void) {
 - (IBAction)checkForUpdates:(id)sender;
 @end
 
+extern void family_install_settings(NSMenu *menu);
+
 void family_start_updates(void) {
+    family_install_settings(NSApp.mainMenu.itemArray.firstObject.submenu);
     static id<BranchfolkUpdater> controller;
     NSBundle *app = NSBundle.mainBundle;
     if (controller || ![app objectForInfoDictionaryKey:@"SUFeedURL"]) return;

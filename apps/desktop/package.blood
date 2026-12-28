@@ -5,7 +5,7 @@ Package {
     ffi: Ffi {
         symbols: ["family_mcp_*","family_thumbnail","family_choose_media","family_choose_tree","family_choose_date","family_bundle_resources","family_start_updates","family_dock_icon","family_device","family_device_status","family_device_step","family_transfer_*"]
         common: Link { c_sources: ["thumbnail.c","device.c"] }
-        macos: Link { c_sources: ["icon.m","mcp.m"], libs: ["curl"], frameworks: ["AppKit","UniformTypeIdentifiers","Security","CoreFoundation", "CoreGraphics", "ImageIO"] }
+        macos: Link { c_sources: ["icon.m","mcp.m","settings.m"], libs: ["curl"], frameworks: ["AppKit","UniformTypeIdentifiers","Security","CoreFoundation", "CoreGraphics", "ImageIO"] }
     }
     deps: [
         Dep { name: "database", caps: [.Fs, .Env, .Clock, .Random], allow_ffi: true }

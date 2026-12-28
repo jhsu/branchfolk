@@ -344,7 +344,10 @@ last seven days and use HttpOnly, SameSite=Strict cookies. Blood's pre-release c
 
 #### Local trees in the Mac app
 
-Open Branchfolk, then add the bundled stdio helper to your MCP client:
+Open **Branchfolk → Settings…** (⌘,) and copy the command for Claude Code,
+Codex or OpenCode into Terminal. Each command adds `branchfolk-local` for
+your user account. For other clients, copy the executable path from **Manual
+setup** and choose stdio. For example, with Branchfolk in Applications:
 
 ```json
 {

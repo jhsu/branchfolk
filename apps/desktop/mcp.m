@@ -68,11 +68,16 @@ static void approve(int fd) {
 #endif
 }
 
+static dispatch_source_t listener;
+
+BOOL family_mcp_available(void) {
+    return listener != nil;
+}
+
 // Lock the library directory for the listener lifetime. Only the first
 // instance can reclaim a stale socket left by a previous launch.
 void family_mcp_start(const char *bytes, size_t length) {
     @autoreleasepool {
-        static dispatch_source_t listener;
         if (listener) return;
         NSString *root = [[NSString alloc] initWithBytes:bytes length:length encoding:NSUTF8StringEncoding];
 #if !__has_feature(objc_arc)
