@@ -9,6 +9,7 @@ priv extern service Device {
 }
 
 priv struct Connection {
+    lookup: str = ""
     server: str = "https://branchfolk.com"
     verifier: str = ""
     attempt: u64 = 0
@@ -161,6 +162,8 @@ priv fn connection_bar(c: Connection, busy: bool, mut v: ui.View<Msg>, muted: ui
     if !c.notice.is_empty() { v.text("connection",c.notice,muted) }
     if !c.verifier.is_empty() {
         press(mut v,"cancel","Cancel",.Connect(3))
+    } else if !c.lookup.is_empty() {
+        v.text("restoring","Checking saved login…",muted)
     } else if !c.account.is_empty() {
         v.row("identity",ui.Box { w: .Hug, gap: 6.0, align: .Center }) { mut v =>
             connection_icon(c,busy,mut v)
@@ -169,7 +172,7 @@ priv fn connection_bar(c: Connection, busy: bool, mut v: ui.View<Msg>, muted: ui
         if c.temporary { press(mut v,"retry-save","Retry save",.Connect(5)) }
         press(mut v,"logout","Disconnect",.Connect(2))
     } else {
-        press(mut v,"connect","Link account",.Connect(4))
         press(mut v,"resume","Use saved login",.Connect(0))
+        press(mut v,"connect","Link account",.Connect(4))
     }
 }

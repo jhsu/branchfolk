@@ -380,11 +380,17 @@ static size_t receive_bytes(char *bytes,size_t size,size_t count,void *ctx) {
 }
 static void *perform_transfer(void *context) {
     Transfer *t=context;
+    long status=0;
+    if (t->action==3) {
+        Reply reply={0};
+        status=request(t->origin,"me",t->token,NULL,0,&reply);
+        if (status==200 && !receive_bytes(reply.bytes,1,reply.n,t)) status=0;
+        goto done;
+    }
     char url[320],header[1700];
     const char *path=t->action==0?"trees":t->action==1?"tree":"publish";
     snprintf(url,sizeof url,"%s/api/sync/%s",t->origin,path);
     CURL *c=curl_easy_init();
-    long status=0;
     if (c) {
         snprintf(header,sizeof header,"Origin: %s",t->origin);
         struct curl_slist *h=curl_slist_append(NULL,header);
@@ -418,6 +424,7 @@ static void *perform_transfer(void *context) {
         curl_easy_cleanup(c);
         curl_slist_free_all(h);
     }
+done:
     memset_s(t->token,65,0,65);
     free(t->body);
     pthread_mutex_lock(&lock);
@@ -430,14 +437,25 @@ static void *perform_transfer(void *context) {
 int32_t family_transfer_start(const char *server,size_t n,const char *account,size_t a,
     const char *title,size_t m,uint64_t action,const uint8_t *body,size_t len) {
 #ifdef __APPLE__
-    if(transfer || !n || n>255 || a>64 || m>512 || len>33554432 || action>2) return -1;
+    if(transfer || !n || n>255 || a>64 || m>512 || len>33554432 || action>3) return -1;
     Transfer *t=calloc(1,sizeof *t);
     if(!t) return -1;
     memcpy(t->origin,server,n);
     if(a) memcpy(t->account,account,a);
     if(m) memcpy(t->title,title,m);
     if(strspn(t->account,"0123456789abcdef-")!=a) { free(t);return -1; }
-    if(temporary_token[0] && !strcmp(temporary_origin,t->origin)) memcpy(t->token,temporary_token,64);
+    if(action==3) {
+        // Bind the response to the exact login checked at startup. Never
+        // associate a different Keychain item with this library's identity.
+        uint8_t digest[CC_SHA256_DIGEST_LENGTH];
+        if(len!=sizeof digest || !quiet_read(t->origin,t->token) ||
+           !CC_SHA256(t->token,64,digest) || memcmp(digest,body,sizeof digest)) {
+            memset_s(t->token,65,0,65);
+            free(t);
+            return -2;
+        }
+        len=0;
+    } else if(temporary_token[0] && !strcmp(temporary_origin,t->origin)) memcpy(t->token,temporary_token,64);
     else if(!credentials(t->origin,0,t->token)) { free(t);return -2; }
     if(strspn(t->token,"0123456789abcdef")!=64) { free(t);return -2; }
     t->action=(int)action;

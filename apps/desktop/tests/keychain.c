@@ -27,6 +27,9 @@ int main(void) {
         assert(!credential_result(origin,0,buf));
         uint8_t fingerprint[32];
         assert(family_device(origin,strlen(origin),NULL,0,7,fingerprint,sizeof fingerprint)==32);
+        fingerprint[0]^=1;
+        assert(family_transfer_start(origin,strlen(origin),"",0,"",0,3,fingerprint,sizeof fingerprint)==-2);
+        assert(!transfer);
         assert(!SecKeychainGetUserInteractionAllowed(&allowed) && !allowed);
         for (int j=0;j<64;j++) assert(buf[j]=='1'+i);
     }

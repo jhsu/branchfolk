@@ -96,6 +96,8 @@ priv fn launch(move state: State) -> u8 needs { ui.WindowHost, std.sys.Fs, std.s
         { mut s, move msg, mut cmds =>
             if msg is .AutoSync {
                 auto_tick(mut s,mut cmds) catch { std.sys.IoError { .. } => auto_error(mut s,-1) }
+            } else if msg is .Transfer && !s.connection.lookup.is_empty() {
+                finish_login(mut s,mut cmds) catch { std.sys.IoError { .. } => s.connection.notice = "Could not restore saved login." }
             } else if msg is .Transfer {
                 finish_transfer(mut s,mut cmds) catch { std.sys.IoError { .. } => sync_failure(mut s) }
             } else if msg is .Manage {
@@ -136,7 +138,7 @@ priv fn launch(move state: State) -> u8 needs { ui.WindowHost, std.sys.Fs, std.s
                     s.media_notice = open_media(s.tree,if s.tree.bundled || !s.tree.objects[object].files[file].attachment.is_empty() { s.scratch } else { s.local.folder },object,file)
                 }
             } else if msg is .Connect(action) {
-                if !s.picker.busy && !s.editing {
+                if s.connection.lookup.is_empty() && !s.picker.busy && !s.editing {
                     connection_action(mut s.connection,action,mut cmds)
                     if action == 0 || action == 5 { saved_account(mut s) catch { std.sys.IoError { .. } => s.connection.notice = "Offline login unavailable. Check local storage." } }
                     if action == 0 && !s.connection.user.is_empty() {
@@ -187,7 +189,9 @@ priv fn launch(move state: State) -> u8 needs { ui.WindowHost, std.sys.Fs, std.s
             if !started {
                 Photos.dock_icon()
                 Photos.start_updates()
-                if !state.connection.user.is_empty() {
+                if !state.connection.lookup.is_empty() {
+                    let _ = runner.send(mut state,1,.Transfer) { mut _s, move msg, mut cmds => cmds.after(std.time.millis(1),move msg) }
+                } else if !state.connection.user.is_empty() {
                     let _ = runner.send(mut state,1,.AutoSync) { mut s, move _msg, mut cmds => schedule_sync(mut s,mut cmds) }
                 }
                 started = true

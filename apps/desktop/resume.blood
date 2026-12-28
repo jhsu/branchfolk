@@ -77,23 +77,47 @@ priv fn resume_library(mut s: State) needs { database.Native, std.sys.Fs, std.sy
     }
 }
 
-// Reuse the offline login check without waiting for a network request.
-// A new library has no account mapping and need not access Keychain.
+// The device login belongs to the server, not to a particular SQLite library.
+// Known logins can reopen immediately offline. For a new library, verify the
+// identity in the transfer worker without blocking the first window.
 priv fn restore_login(mut s: State) needs { Device, database.Native, std.sys.Fs } fails { std.sys.IoError } {
-    local_schema(s.local.root)?
-    {
-        defer database.Native.close()
-        let saved = database.one("SELECT 1 FROM saved_accounts LIMIT 1",[])?
-        database.commit()?
-        if saved.is_empty() { return }
-    }
     if !valid_origin(s.connection.server) { return }
     let bytes = Vec.zeroed_u8(32)
     if Device.connect(s.connection.server,"",7,mut bytes) != 32 {
-        if Device.status() != -25300 { s.connection.notice = "Choose Use saved login to unlock offline copies." }
+        if Device.status() != -25300 { s.connection.notice = "Keychain approval needed." }
         return
     }
+    let key = std.enc.hex_str(bytes)
     s.connection.offline = true
-    account_mapping(mut s,std.enc.hex_str(bytes))?
-    s.connection.offline = !s.connection.user.is_empty()
+    account_mapping(mut s,key.clone())?
+    if !s.connection.user.is_empty() { return }
+    s.connection.offline = false
+    if Device.start(s.connection.server,"","",3,bytes) > 0 {
+        s.connection.lookup = move key
+    } else { s.connection.notice = "Saved login unavailable." }
+}
+
+priv fn accept_login(mut s: State, text: str) needs { database.Native, std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Random } fails { std.sys.IoError } {
+    let key = std.mem.replace(mut s.connection.lookup,"")
+    if key.is_empty() || !s.connection.user.is_empty() || !s.connection.verifier.is_empty() { return }
+    read_account(mut s.connection,text)
+    if s.connection.user.is_empty() { return }
+    account_mapping(mut s,move key)?
+    if s.picker.open && !s.picker.creating && s.picker.deleting.is_empty() {
+        if s.tree.people.is_empty() { resume_library(mut s)? }
+        else { cached_trees(mut s)? }
+    }
+}
+
+priv fn finish_login(mut s: State, mut cmds: ui.Cmds<Msg>) needs { Device, database.Native, std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Random } fails { std.sys.IoError } {
+    let buf = Vec.zeroed_u8(4096)
+    let n = Device.result(mut buf)
+    if n == 0 { cmds.after(std.time.millis(100),.Transfer); return }
+    if n < 0 {
+        s.connection.lookup = ""
+        s.connection.notice = if n == -401 || n == -403 { "Saved login expired. Link again." } else { "Saved login unavailable. Retry when online." }
+        return
+    }
+    let text = std.text.from_utf8_slice(buf.view_of()[0..n.to_u64()]) ?? ""
+    accept_login(mut s,text)?
 }

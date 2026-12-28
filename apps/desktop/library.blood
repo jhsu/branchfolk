@@ -21,13 +21,13 @@ priv fn empty_library(root: str, owner: str) -> State {
     }
 }
 
-priv fn startup(root: str, owner: str, file: str, existing: str, library: bool) -> State needs { Device, database.Native, std.sys.Random, std.sys.Clock, std.sys.Fs, std.sys.Env } fails { std.sys.IoError } {
+priv fn startup(root: str, owner: str, file: str, existing: str, library: bool, login: bool = true) -> State needs { Device, database.Native, std.sys.Random, std.sys.Clock, std.sys.Fs, std.sys.Env } fails { std.sys.IoError } {
     let s = if library { empty_library(root,owner) } else { open_local(root,owner,file,existing)? }
     s.connection = configured_connection(std.sys.Env.var("FAMILY_SERVER"))
-    if library {
+    if login && s.tree.error.is_empty() {
         restore_login(mut s) catch { std.sys.IoError { .. } => s.connection.notice = "Saved login unavailable." }
-        resume_library(mut s)?
     }
+    if library { resume_library(mut s)? }
     s
 }
 

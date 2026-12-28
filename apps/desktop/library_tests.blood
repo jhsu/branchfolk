@@ -5,7 +5,7 @@ test "desktop library creates, closes, reopens and deletes only a confirmed loca
         let temp = std.r#test.TempDir.with_prefix("tree-library")?
         defer temp.close_quiet()
         let cmds = ui.Cmds.new<Msg>()
-        let s = startup(temp.path(),"","","",true)?
+        let s = startup(temp.path(),"","","",true,false)?
         assert s.picker.open && s.tree.people.is_empty()
         pick(mut s,0,0,mut cmds)?
         assert s.picker.open

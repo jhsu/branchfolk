@@ -493,7 +493,9 @@ The example also defines owner, individual and guest. The file uses source
 digests and GEDCOM IDs. Local policy is a convenience for trusted devices;
 anyone with filesystem access can read local data.
 
-Branchfolk checks Keychain silently at startup. If macOS needs permission,
+Branchfolk automatically uses this server’s saved Keychain login, including
+when you open a file directly. A new library verifies an unfamiliar login
+with the server in the background. If macOS needs permission,
 click **Use saved login**. For a trusted build, enter the login keychain
 password in the macOS dialog and choose **Always Allow**. The item is named
 **Family Blood desktop** for compatibility. Rebuilding an ad hoc signed app

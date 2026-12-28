@@ -5,24 +5,24 @@ test "launch reopens the last local tree, honors an explicit choice and highligh
         let temp = std.r#test.TempDir.with_prefix("resume-local")?
         defer temp.close_quiet()
         let root = temp.path()
-        let s = startup(root,"","","",true)?
+        let s = startup(root,"","","",true,false)?
         let first = new_local(root,"First","One")?
         let id = first.local.id.clone()
         show_import(mut s,move first)
         show_import(mut s,new_local(root,"Second","Two")?)
-        assert startup(root,"","","",true)?.local.id == s.local.id
-        assert startup(root,"","",id,false)?.local.id == id
-        assert startup(root,"different","","",true)?.picker.open
+        assert startup(root,"","","",true,false)?.local.id == s.local.id
+        assert startup(root,"","",id,false,false)?.local.id == id
+        assert startup(root,"different","","",true,false)?.picker.open
         let cmds = ui.Cmds.new<Msg>()
         manage(mut s,false,mut cmds)?
         library_action(mut s,.Close,mut cmds)?
-        let next = startup(root,"","","",true)?
+        let next = startup(root,"","","",true,false)?
         assert next.picker.open && next.picker.locals.len() == 2
         assert !next.picker.recent.reopen && recent_local(next.picker) == .Some(1)
         pick(mut next,8,0,mut cmds)?
-        assert startup(root,"","","",true)?.local.id == id
+        assert startup(root,"","","",true,false)?.local.id == id
         assert delete_local(root,id)?
-        assert startup(root,"","","",true)?.picker.open
+        assert startup(root,"","","",true,false)?.picker.open
     }
 }
 
@@ -108,5 +108,37 @@ test "picker highlights a recent copy or local tree before the rest without chan
         let .Some(local) = w.rect_of(list.child("local1")) else { assert false; return }
         let .Some(remote) = w.rect_of(list.child("choice0")) else { assert false; return }
         assert local.y < remote.y
+    }
+}
+
+test "a login verified for a new library survives offline and never replaces a directly opened tree" {
+    provide { std.sys.Host, database.Native } {
+        let temp = std.r#test.TempDir.with_prefix("saved-login")?
+        defer temp.close_quiet()
+        let root = temp.path()
+        let identity = std.json.encode(RemoteUser { username:"tester", id:"account" })
+        let s = empty_library(root,"")
+        s.connection.lookup = "first"
+        accept_login(mut s,identity)?
+        assert s.connection.user == "account" && s.connection.lookup.is_empty() && s.picker.open
+        let next = empty_library(root,"")
+        next.connection.offline = true
+        account_mapping(mut next,"first")?
+        assert next.connection.user == "account" && next.connection.offline
+
+        let local = new_local(root,"Local","First")?
+        let id = local.local.id.clone()
+        local.connection.lookup = "second"
+        accept_login(mut local,identity)?
+        assert local.local.id == id && !local.picker.open && local.connection.user == "account"
+
+        let stale = empty_library(root,"")
+        stale.connection.lookup = "stale"
+        stale.connection.verifier = "new-link"
+        accept_login(mut stale,identity)?
+        assert stale.connection.user.is_empty() && stale.connection.lookup.is_empty()
+        stale.connection.offline = true
+        account_mapping(mut stale,"stale")?
+        assert stale.connection.user.is_empty()
     }
 }
