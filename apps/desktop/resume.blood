@@ -25,28 +25,48 @@ priv fn switch_tree(mut s: State, move fresh: State) needs { database.Native, st
     remember_tree(mut s)
 }
 
+@derive(std.Json)
+priv struct RecentTree {
+    local: str = ""
+    copy: str = ""
+    reopen: bool = false
+}
+
+// Resolve against visible entries only. The picker keeps original indices
+// so highlighting a tree never changes sync order or the target of a button.
+priv fn recent_local(pick: Picker) -> Option<u64> {
+    if !pick.recent.local.is_empty() {
+        for i in 0..pick.locals.len() {
+            if pick.locals[i].id == pick.recent.local { return .Some(i) }
+        }
+    }
+    .None
+}
+
+priv fn recent_copy(pick: Picker) -> Option<u64> {
+    if !pick.recent.copy.is_empty() {
+        for i in 0..pick.choices.len() {
+            if pick.choices[i].saved && pick.choices[i].key == pick.recent.copy { return .Some(i) }
+        }
+    }
+    .None
+}
+
+priv fn last_tree(local: Local, server: str) -> RecentTree needs { database.Native } fails { std.sys.IoError } {
+    let text = database.one("SELECT json_object('local',coalesce(tree,''),'copy',coalesce(copy,''),'reopen',json(iif(reopen,'true','false'))) FROM last_tree WHERE owner=? AND server=?",
+        [local.owner.clone(),server.clone()])?
+    if text.is_empty() { return RecentTree {} }
+    database.decode<RecentTree>(text)?
+}
+
 priv fn reopen_selection(mut s: State) needs { database.Native, std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Random } fails { std.sys.IoError } {
-    database.begin(s.local.root)?
-    let selection = {
-        defer database.Native.close()
-        database.one("SELECT coalesce('copy:'||copy,'tree:'||tree) FROM last_tree WHERE owner=? AND server=?",
-            [s.local.owner.clone(),s.connection.server.clone()])?
-    }
-    if selection.is_empty() { return }
-    // Only reopen entries the current picker permits, including in restricted mode.
-    for row in s.picker.choices {
-        if row.saved && selection == "copy:${row.key}" {
-            let fresh = open_copy(s,row.key)?
-            replace_tree(mut s,move fresh)
-            return
-        }
-    }
-    for item in s.picker.locals {
-        if selection == "tree:${item.id}" {
-            let fresh = open_local(s.local.root,s.local.owner,"",item.id)?
-            replace_tree(mut s,move fresh)
-            return
-        }
+    if !s.picker.recent.reopen { return }
+    if recent_copy(s.picker) is .Some(i) {
+        let fresh = open_copy(s,s.picker.choices[i].key)?
+        replace_tree(mut s,move fresh)
+    } else if recent_local(s.picker) is .Some(i) {
+        let fresh = open_local(s.local.root,s.local.owner,"",s.picker.locals[i].id)?
+        replace_tree(mut s,move fresh)
     }
 }
 
@@ -67,7 +87,13 @@ priv fn restore_login(mut s: State) needs { Device, database.Native, std.sys.Fs 
         database.commit()?
         if saved.is_empty() { return }
     }
+    if !valid_origin(s.connection.server) { return }
+    let bytes = Vec.zeroed_u8(32)
+    if Device.connect(s.connection.server,"",7,mut bytes) != 32 {
+        if Device.status() != -25300 { s.connection.notice = "Choose Use saved login to unlock offline copies." }
+        return
+    }
     s.connection.offline = true
-    saved_account(mut s)?
+    account_mapping(mut s,std.enc.hex_str(bytes))?
     s.connection.offline = !s.connection.user.is_empty()
 }

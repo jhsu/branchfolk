@@ -1,6 +1,6 @@
 namespace desktop
 
-test "launch reopens the last local tree, honors an explicit choice and forgets closed or deleted trees" {
+test "launch reopens the last local tree, honors an explicit choice and highlights closed trees and forgets deleted trees" {
     provide { std.sys.Host, database.Native, Device, Photos } {
         let temp = std.r#test.TempDir.with_prefix("resume-local")?
         defer temp.close_quiet()
@@ -18,6 +18,7 @@ test "launch reopens the last local tree, honors an explicit choice and forgets 
         library_action(mut s,.Close,mut cmds)?
         let next = startup(root,"","","",true)?
         assert next.picker.open && next.picker.locals.len() == 2
+        assert !next.picker.recent.reopen && recent_local(next.picker) == .Some(1)
         pick(mut next,8,0,mut cmds)?
         assert startup(root,"","","",true)?.local.id == id
         assert delete_local(root,id)?
@@ -54,7 +55,7 @@ test "a cached tree is selectable and resumes with pending drafts only for its s
         account_mapping(mut next,"missing")?
         assert next.connection.user.is_empty()
         resume_library(mut next)?
-        assert next.picker.open && next.picker.choices.is_empty()
+        assert next.picker.open && next.picker.choices.is_empty() && recent_copy(next.picker).is_none()
         next.connection.user = "different"
         resume_library(mut next)?
         assert next.picker.open && next.picker.choices.is_empty()
@@ -78,5 +79,34 @@ test "a cached tree is selectable and resumes with pending drafts only for its s
         fallback.connection = s.connection.clone()
         resume_library(mut fallback)?
         assert fallback.picker.open && fallback.picker.choices.is_empty()
+    }
+}
+
+test "picker highlights a recent copy or local tree before the rest without changing action indices" {
+    let s = empty_library("","")
+    s.picker.locals = [LocalItem {id:"one",title:"One"},LocalItem {id:"two",title:"Two"}]
+    for key in ["a","b","c"] {
+        s.picker.choices.push(Choice { saved:true,key:key.clone(),remote:shared.Remote {id:key.clone(),title:key.clone(),count:1,role:"owner"} })
+    }
+    let sh = ui.Window.headless(.Dark)
+    let w = ui.Scene.open<Msg>(256,1220.0,820.0)
+    w.prefer(.Instant)
+    let list = ui.key("window").child("picker").child("content").child("trees")
+    for online in [false,true] {
+        s.picker.online = online
+        s.picker.recent = RecentTree { copy:"c" }
+        w.invalidate()
+        let _ = w.step_with(s,mut sh,ui.OutlineText {},draw)
+        let .Some(c) = w.rect_of(list.child("choice2")) else { assert false; return }
+        let .Some(a) = w.rect_of(list.child("choice0")) else { assert false; return }
+        let .Some(b) = w.rect_of(list.child("choice1")) else { assert false; return }
+        assert c.y < a.y && a.y < b.y
+        assert w.rect_of(list.child("recent")).is_some()
+        s.picker.recent = RecentTree { local:"two" }
+        w.invalidate()
+        let _ = w.step_with(s,mut sh,ui.OutlineText {},draw)
+        let .Some(local) = w.rect_of(list.child("local1")) else { assert false; return }
+        let .Some(remote) = w.rect_of(list.child("choice0")) else { assert false; return }
+        assert local.y < remote.y
     }
 }

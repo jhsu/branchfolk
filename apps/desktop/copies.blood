@@ -34,6 +34,7 @@ priv struct Picker {
     online: bool = false
     can_publish: bool = false
     first: bool = false
+    recent: RecentTree = RecentTree {}
     choices: Vec<Choice> = []
     locals: Vec<LocalItem> = []
     action: u64 = 0
@@ -102,6 +103,7 @@ priv fn choices(mut s: State, catalog: shared.Catalog, online: bool) needs { dat
     let profile = profile_key(s)
     let unrestricted = s.local.owner.is_empty() && (std.sys.Env.var("FAMILY_PERMISSIONS") ?? "").is_empty()
     s.picker.can_publish = unrestricted
+    s.picker.recent = last_tree(s.local,s.connection.server)?
     let items: Vec<Choice> = []
     for r in catalog.trees {
         let row = Choice { remote: r.clone() }

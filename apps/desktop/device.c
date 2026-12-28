@@ -121,10 +121,24 @@ static int credentials(const char *origin,int mode,char *token) {
 }
 
 // This ad-hoc macOS executable uses the file-based login Keychain. Its
-// interaction flag is process-wide. Only change it on an explicit UI retry,
-// on the UI thread (the only thread which accesses the Keychain).
+// interaction flag is process-wide. Only the UI thread accesses Keychain.
 #pragma clang diagnostic push
 #pragma clang diagnostic ignored "-Wdeprecated-declarations"
+// Never bring up an unlock or item access dialog during automatic restore.
+// The file-based Keychain needs the legacy interaction guard. Leave explicit
+// "Use saved login" interactive and restore the previous setting on failure.
+static int quiet_read(const char *origin,char *token) {
+    Boolean allowed=false;
+    OSStatus rc=SecKeychainGetUserInteractionAllowed(&allowed);
+    if (rc==errSecSuccess && allowed) rc=SecKeychainSetUserInteractionAllowed(false);
+    if (rc==errSecSuccess) {
+        rc=credential_result(origin,0,token);
+        if (allowed) SecKeychainSetUserInteractionAllowed(true);
+    }
+    keychain_status=rc;
+    return rc==errSecSuccess;
+}
+
 // Retry against the file-based default Keychain explicitly. Never ask Blood
 // for a password; macOS owns any unlock or item access dialog.
 static OSStatus save_to_default(const char *origin) {
@@ -291,14 +305,14 @@ int32_t family_device(const char *server,size_t n,const uint8_t *proof,size_t le
         return status==204 || status==401 ? 0 : -3;
     }
     if (action==5) return -1;
-    if (!credentials(origin,0,token)) return -2;
+    if (action==7 ? !quiet_read(origin,token) : !credentials(origin,0,token)) return -2;
     if (strspn(token,"0123456789abcdef")!=64) return -1;
     if (action==2) {
         long status=request(origin,"logout",token,(const uint8_t*)"",0,&reply);
         if (!credentials(origin,2,token)) return -2;
         return status==204 || status==401 ? 0 : -3;
     }
-    if (action==6) {
+    if (action==6 || action==7) {
         if (cap<CC_SHA256_DIGEST_LENGTH) return -1;
         CC_SHA256(token,64,out);
         memset_s(token,sizeof token,0,sizeof token);

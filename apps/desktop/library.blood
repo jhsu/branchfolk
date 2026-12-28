@@ -109,7 +109,13 @@ priv fn library_action(mut s: State, move action: LibraryAction, mut cmds: ui.Cm
             show_import(mut s,move fresh)
         }
         .Close => {
-            switch_tree(mut s,empty_library(root,owner))
+            database.begin(root)?
+            {
+                defer database.Native.close()
+                database.exec("UPDATE last_tree SET reopen=0 WHERE owner=? AND server=?",[owner.clone(),s.connection.server.clone()])?
+                database.commit()?
+            }
+            replace_tree(mut s,empty_library(root,owner))
             manage(mut s,false,mut cmds)?
         }
         .ConfirmDelete(id) => {

@@ -126,18 +126,27 @@ priv fn picker_view(s: State, mut v: ui.View<Msg>) {
             }
             if !pick.message.is_empty() { v.text("message",pick.message,accent) }
             v.scroll("trees",ui.Box { h: .Fill, gap: 12.0 }) { mut v =>
-                let pinned = pick.online && pick.can_publish && !pick.locals.is_empty() && pick.locals[0].id == s.local.id && !pick.locals[0].matching
+                let local = recent_local(pick) ?? pick.locals.len()
+                let remote = recent_copy(pick) ?? pick.choices.len()
+                let pinned = local < pick.locals.len()
+                let saved = remote < pick.choices.len()
+                let highlight = v.style(ui.Style { bg: .Some(ui.Color.from_rgb(0x254d40,1.0)), radius: 12.0 })
                 if pinned {
-                    v.text("thisMac","ON THIS MAC",accent)
-                    local_card(s,0,mut v,card,primary,muted)
+                    v.text("recent","LAST OPENED   ·   ON THIS MAC",accent)
+                    local_card(s,local,mut v,highlight,primary,muted)
                 }
                 if pick.online || !pick.choices.is_empty() {
-                    v.text("remote",if pick.online { "AVAILABLE ON SERVER" } else { "OFFLINE COPIES" },accent)
+                    if saved { v.text("recent","LAST OPENED   ·   OFFLINE COPY",accent) }
+                    else { v.text("remote",if pick.online { "AVAILABLE ON SERVER" } else { "OFFLINE COPIES" },accent) }
                     let empty = empty_trees(pick)
                     if !empty.is_empty() { v.text("empty",empty,muted) }
-                    for i in 0..pick.choices.len() {
+                    for position in 0..pick.choices.len() {
+                        if saved && position == 1 {
+                            v.text("remote",if pick.online { "OTHER SERVER TREES" } else { "OTHER OFFLINE COPIES" },accent)
+                        }
+                        let i = if saved && position == 0 { remote } else if saved && position <= remote { position-1 } else { position }
                         let row = pick.choices[i]
-                        v.col("choice$i",ui.Box { pad: ui.Insets.all(14.0), gap: 10.0, style: card }) { mut v =>
+                        v.col("choice$i",ui.Box { pad: ui.Insets.all(14.0), gap: 10.0, style: if i == remote { highlight } else { card } }) { mut v =>
                             v.row("tree",ui.Box { gap: 12.0, align: .Center }) { mut v =>
                                 if pick.online {
                                     v.button_box("select",if row.selected { "✓" } else { " " },.Fixed(30.0),.Fixed(30.0),if row.selected { primary } else { regular },.Pick { action: 3, index: i })
@@ -167,10 +176,11 @@ priv fn picker_view(s: State, mut v: ui.View<Msg>) {
                         }
                     }
                 }
-                let first: u64 = if pinned { 1 } else { 0 }
-                if pick.locals.len() > first {
+                if pick.locals.len() > (if pinned { 1 } else { 0 }) {
                     v.text("local",if pinned { "OTHER LOCAL TREES" } else { "ON THIS MAC" },accent)
-                    for i in first..pick.locals.len() { local_card(s,i,mut v,card,primary,muted) }
+                    for i in 0..pick.locals.len() {
+                        if i != local { local_card(s,i,mut v,card,primary,muted) }
+                    }
                 }
             }
             if !pick.busy {

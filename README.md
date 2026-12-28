@@ -471,7 +471,8 @@ Run `sh apps/server/test-google.sh` for an isolated mock-provider test.
 ### Offline desktop
 
 Launch without a file to reopen the last tree you used. Click **Trees** in the
-footer to switch trees. **Close Tree** leaves the picker open on the next launch.
+footer to switch trees. The last opened tree appears first and is highlighted
+even after **Close Tree**, which leaves the picker open on the next launch.
 Local trees need no login. Opening a file or passing `--tree ID` overrides the
 saved selection.
 
@@ -491,6 +492,12 @@ launch with `FAMILY_PERMISSIONS="$PWD/permissions.example.json" FAMILY_USER=bran
 The example also defines owner, individual and guest. The file uses source
 digests and GEDCOM IDs. Local policy is a convenience for trusted devices;
 anyone with filesystem access can read local data.
+
+Branchfolk checks Keychain silently at startup. If macOS needs permission,
+click **Use saved login**. For a trusted build, enter the login keychain
+password in the macOS dialog and choose **Always Allow**. The item is named
+**Family Blood desktop** for compatibility. Rebuilding an ad hoc signed app
+can change its signature and require fresh approval.
 
 On macOS, **Link account** opens the server in your browser. Compare codes,
 approve within three minutes, then select trees or **Skip for now**. **Use saved login**

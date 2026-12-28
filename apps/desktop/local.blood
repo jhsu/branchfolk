@@ -22,7 +22,10 @@ priv fn local_schema(root: str) needs { database.Native, std.sys.Fs } fails { st
     errdefer database.Native.close()
     database.migrate("desktop")?
     copy_schema()?
-    database.exec("CREATE TABLE IF NOT EXISTS last_tree(owner TEXT NOT NULL, server TEXT NOT NULL, tree TEXT REFERENCES trees(id) ON DELETE CASCADE, copy TEXT REFERENCES copies(key) ON DELETE CASCADE, PRIMARY KEY(owner,server))",[])?
+    database.exec("CREATE TABLE IF NOT EXISTS last_tree(owner TEXT NOT NULL, server TEXT NOT NULL, tree TEXT REFERENCES trees(id) ON DELETE CASCADE, copy TEXT REFERENCES copies(key) ON DELETE CASCADE, reopen INTEGER NOT NULL DEFAULT 1, PRIMARY KEY(owner,server))",[])?
+    if database.one("SELECT name FROM pragma_table_info('last_tree') WHERE name='reopen'",[])?.is_empty() {
+        database.exec("ALTER TABLE last_tree ADD COLUMN reopen INTEGER NOT NULL DEFAULT 1",[])?
+    }
     database.exec("CREATE TABLE IF NOT EXISTS people_lists(scope TEXT NOT NULL, name TEXT NOT NULL, key TEXT UNIQUE NOT NULL, selected INTEGER NOT NULL, PRIMARY KEY(scope,name))",[])?
     database.exec("CREATE TABLE IF NOT EXISTS people_list(scope TEXT, person TEXT, PRIMARY KEY(scope,person))",[])?
     database.exec("CREATE TABLE IF NOT EXISTS folders(tree TEXT PRIMARY KEY REFERENCES trees(id), path TEXT NOT NULL)", [])?

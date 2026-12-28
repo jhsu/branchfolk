@@ -14,6 +14,8 @@ int main(void) {
     assert(credential_result(origin,0,buf)==errSecItemNotFound);
     Boolean original=true, allowed=true;
     assert(!SecKeychainGetUserInteractionAllowed(&original));
+    assert(!quiet_read(origin,buf) && keychain_status==errSecItemNotFound);
+    assert(!SecKeychainGetUserInteractionAllowed(&allowed) && allowed==original);
     assert(!SecKeychainSetUserInteractionAllowed(false));
     for (int i=0;i<2;i++) {
         strcpy(temporary_origin,origin);
@@ -23,6 +25,9 @@ int main(void) {
         assert(!temporary_token[0]);
         assert(!SecKeychainGetUserInteractionAllowed(&allowed) && !allowed);
         assert(!credential_result(origin,0,buf));
+        uint8_t fingerprint[32];
+        assert(family_device(origin,strlen(origin),NULL,0,7,fingerprint,sizeof fingerprint)==32);
+        assert(!SecKeychainGetUserInteractionAllowed(&allowed) && !allowed);
         for (int j=0;j<64;j++) assert(buf[j]=='1'+i);
     }
     assert(!SecKeychainSetUserInteractionAllowed(original));
