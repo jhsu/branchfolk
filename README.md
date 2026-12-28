@@ -342,6 +342,40 @@ last seven days and use HttpOnly, SameSite=Strict cookies. Blood's pre-release c
 
 ### Connect an MCP client
 
+#### Local trees in the Mac app
+
+Open Branchfolk, then add the bundled stdio helper to your MCP client:
+
+```json
+{
+  "mcpServers": {
+    "branchfolk-local": {
+      "command": "/Applications/Branchfolk.app/Contents/MacOS/branchfolk-mcp"
+    }
+  }
+}
+```
+
+Use the helper inside the running copy of the app. No account, token, separate
+Bun installation or network connection is required. Branchfolk opens a
+user-only Unix socket at startup. Each connection prompts on the Mac: choose
+**Deny**, **Allow Read Only** or **Allow Profile Edits**. Only approve a client
+you started and trust with family data, including its AI provider. Quit the
+app or disconnect the client to end access. If the client started first,
+reconnect after opening Branchfolk.
+
+Run `list_trees` to see all unlinked local trees. The four browsing tools
+below are available with either permission. Edit access adds `update_person`;
+changes use the desktop edit queue. Reopen an already displayed tree to see
+external edits. Linked imports and downloaded copies use the web setup below.
+Restricted `FAMILY_USER` or `FAMILY_PERMISSIONS` sessions disable desktop MCP.
+
+For `bun run dev:desktop`, use the absolute path to the helper inside
+`dist/Branchfolk.app` and set the client's `FAMILY_DESKTOP_DATA` to the same
+absolute data directory as the app (by default `.family-desktop` in the checkout).
+
+#### Synced trees via the web API
+
 The Branchfolk MCP server runs locally over stdio and uses the web API.
 It works with trees shared with your account, including trees you can only
 view. Local-only Mac trees are outside its scope.

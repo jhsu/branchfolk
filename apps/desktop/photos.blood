@@ -1,6 +1,8 @@
 namespace desktop
 
 priv extern service Photos {
+    fn start_mcp(root: [u8]) = "family_mcp_start"
+    fn mcp_line(mut out: [u8]) -> u64 = "family_mcp_line"
     fn choose_date(initial: [u8], mut out: [u8]) -> u64 = "family_choose_date"
     fn choose_tree(mut out: [u8]) -> u64 = "family_choose_tree"
     fn choose(mut out: [u8]) -> u64 = "family_choose_media"

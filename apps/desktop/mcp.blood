@@ -1,0 +1,89 @@
+namespace desktop
+
+@derive(std.Json)
+priv struct McpRequest {
+    tree: str
+    edit: Option<McpEdit> = .None
+}
+
+@derive(std.Json)
+priv struct McpEdit {
+    id: str
+    revision: u64
+    details: shared.Details
+}
+
+@derive(std.Json)
+priv struct McpListing {
+    id: str
+    title: str
+    revision: u64
+    people: u64
+    role: str = "owner"
+}
+
+@derive(std.Json)
+priv struct McpTree {
+    id: str
+    title: str
+    revision: u64
+    role: str = "owner"
+    tree: shared.Tree
+    numbering: Vec<shared.Register>
+}
+
+// Check scope and revision in the same transaction as the read or edit.
+// Linked imports may have a different server policy and a stale local original.
+priv fn mcp_request(root: str, input: str, writable: bool) -> str needs { database.Native, std.sys.Fs, std.sys.Random, std.sys.Clock } fails { std.sys.IoError } {
+    let request = database.decode<McpRequest>(input)?
+    database.begin(root)?
+    defer database.Native.close()
+    if database.one("SELECT kind FROM installation",[])? != "desktop" { fail database.error() }
+    let scope = "owner='' AND NOT EXISTS(SELECT 1 FROM copies WHERE linked=trees.id)"
+    let id = request.tree.clone()
+    if id.is_empty() && request.edit.is_none() {
+        let items: Vec<McpListing> = []
+        for row in database.rows("SELECT json_object('id',id,'title',title,'revision',revision,'people',(SELECT count(*) FROM people WHERE tree=trees.id)) FROM trees WHERE $scope ORDER BY rowid",[])? {
+            let item = database.decode<McpListing>(row)?
+            item.title = filename(item.title)
+            items.push(move item)
+        }
+        return std.json.encode(items)
+    }
+    if database.one("SELECT id FROM trees WHERE id=? AND $scope",[id.clone()])?.is_empty() { return "403" }
+    let meta = database.info(id)?
+    let tree = database.load(id,false)?
+    if request.edit is .Some(edit) {
+        if !writable || edit.details.extended { return "403" }
+        if edit.revision != meta.revision { return "409" }
+        for i in 0..tree.people.len() {
+            if tree.people[i].uid != edit.id { continue }
+            tree.people[i].editable = true
+            if !shared.update_details(mut tree,i,edit.details).is_empty() { return "422" }
+            let change = database.record(id,mut tree.people[i],"Desktop MCP",meta.revision,true,true)?
+            database.commit()?
+            return "{\"revision\":${change.revision}}"
+        }
+        return "403"
+    }
+    let numbering = shared.registers(tree)
+    shared.trim_mcp(mut tree)
+    for p in mut tree.people { p.editable = writable }
+    std.json.encode(McpTree { id: move id, title: filename(meta.title), revision: meta.revision, tree: move tree, numbering: move numbering })
+}
+
+// One isolated process per approved connection. Never hold SQLite open
+// while waiting for the client to send or consume a message.
+priv fn mcp_session(root: str, writable: bool) -> u8 needs { Photos, database.Native, std.sys.Fs, std.sys.Random, std.sys.Clock, std.sys.Stdio } fails { std.sys.IoError } {
+    std.sys.Stdio.write_out(if writable { "edit\n" } else { "read\n" })?
+    let buf = Vec.zeroed_u8(32768)
+    while true {
+        let n = Photos.mcp_line(mut buf)
+        if n == 0 { return 0 }
+        let line = std.text.from_utf8_slice(buf.view_of()[0..n]) ?? ""
+        let result = mcp_request(root,line,writable) ?? "500"
+        std.sys.Stdio.write_out(result)?
+        std.sys.Stdio.write_out("\n")?
+    }
+    0
+}

@@ -117,35 +117,12 @@ priv fn library(user: str) -> http.Response needs { database.Native, std.sys.Fs 
     json_list(database.rows(query,[sample,user.clone()])?)
 }
 
-// Keep MCP reads within the normal projection. Only address fields and
-// family references are needed by the search index; omit attachments,
-// private notes, source documents and original addition payloads.
-priv fn search_fields(fields: Vec<shared.Attribute>) -> Vec<shared.Attribute> {
-    fields.filter { f => f.path.starts_with("ADDR") || f.path == "REFN" || f.path == "REFN.TYPE" || f.path == "REFN._BFID" }
-}
-
 priv fn mcp_snapshot(id: str, user: User, policy: shared.Policy) -> http.Response needs { database.Native } fails { std.sys.IoError } {
     let scope = policy.clone()
     scope.media = false
     let tree = shared.project(database.load(id,false)?,scope,user.display)
     let numbering = if tree.admin { shared.registers(tree) } else { [] }
-    tree.families.clear()
-    for p in mut tree.people {
-        p.deceased = shared.core_details(p).deceased
-        p.media.clear()
-        p.addition = .None
-        p.associations.clear()
-        p.birth_witnesses.clear()
-        p.death_witnesses.clear()
-        p.fields = search_fields(p.fields)
-        p.birth_fields = search_fields(p.birth_fields)
-        p.death_fields = search_fields(p.death_fields)
-        for name in mut p.names { name.parts.clear() }
-        for event in mut p.events {
-            event.fields = search_fields(event.fields)
-            event.witnesses.clear()
-        }
-    }
+    shared.trim_mcp(mut tree)
     let meta = database.info(id)?
     http.Response.json(200,Snapshot {
         numbering: move numbering, id: id.clone(), title: meta.title.clone(), revision: meta.revision,

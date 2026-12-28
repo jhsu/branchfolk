@@ -600,6 +600,11 @@ pub fn main() -> u8 {
         let first = args.get_cloned(0) ?? "apps/web/example.ged"
         let file = if render { "apps/web/example.ged" } else { first.clone() }
         let existing = if first == "--tree" { args.get_cloned(1) ?? "" } else { "" }
+        let unrestricted = owner.is_empty() && (std.sys.Env.var("FAMILY_PERMISSIONS") ?? "").is_empty()
+        if first == "--mcp-read" || first == "--mcp-edit" {
+            if !unrestricted { return 1 }
+            return mcp_session(root,first == "--mcp-edit") ?? 1
+        }
         if first == "--list" {
             return list_local(root,owner) catch { std.sys.IoError { .. } => return 1 }
         }
@@ -619,6 +624,7 @@ pub fn main() -> u8 {
         }
         defer tmp.close_quiet()
         state.scratch = tmp.path().clone()
+        if unrestricted && bundled == 1 { Photos.start_mcp(root) }
         launch(move state)
     }
 }

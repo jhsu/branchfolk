@@ -1,0 +1,38 @@
+namespace desktop
+
+test "desktop MCP limits scope, checks revisions and uses the local edit queue" {
+    provide { std.sys.Host, database.Native } {
+        let temp = std.r#test.TempDir.with_prefix("family-mcp")?
+        defer temp.close_quiet()
+        let root = temp.path()
+        let s = new_local(root,"Example","Ava")?
+        let id = s.local.id.clone()
+        let person = s.tree.people[0].uid.clone()
+        let list = std.json.encode(McpRequest { tree: "" })
+        let query = std.json.encode(McpRequest { tree: id.clone() })
+        assert mcp_request(root,list,false)?.contains(id)
+        let before = database.decode<McpTree>(mcp_request(root,query,false)?)?
+        assert !before.tree.people[0].editable
+        assert before.tree.people[0].uid == person
+        let details = shared.core_details(s.tree.people[0])
+        details.name = "Ava 新"
+        let edit = McpEdit { id: person, revision: 0, details: move details }
+        let write = std.json.encode(McpRequest { tree: id.clone(), edit: .Some(edit.clone()) })
+        assert mcp_request(root,write,false)? == "403"
+        edit.details.extended = true
+        assert mcp_request(root,std.json.encode(McpRequest { tree: id.clone(), edit: .Some(edit) }),true)? == "403"
+        assert mcp_request(root,write,true)?.contains("revision")
+        assert mcp_request(root,write,true)? == "409"
+        let saved = open_local(root,"","",id)?
+        assert saved.tree.people[0].name == "Ava 新" && saved.local.pending == 1
+        database.begin(root)?
+        {
+            defer database.Native.close()
+            database.exec("INSERT INTO copies(key,profile,remote,title,linked,media,snapshot) VALUES('k','p','r','t',?,0,'{}')",[id])?
+            database.commit()?
+        }
+        assert mcp_request(root,list,false)? == "[]"
+        assert mcp_request(root,query,true)? == "403"
+        assert mcp_request(root,write,true)? == "403"
+    }
+}

@@ -1,0 +1,28 @@
+namespace shared
+
+// Keep MCP reads within the normal projection. Only address fields and
+// family references are needed by the search index; omit attachments,
+// private notes, source documents and original addition payloads.
+priv fn search_fields(fields: Vec<Attribute>) -> Vec<Attribute> {
+    fields.filter { f => f.path.starts_with("ADDR") || f.path == "REFN" || f.path == "REFN.TYPE" || f.path == "REFN._BFID" }
+}
+
+pub fn trim_mcp(mut tree: Tree) {
+    tree.families.clear()
+    for p in mut tree.people {
+        p.deceased = core_details(p).deceased
+        p.media.clear()
+        p.addition = .None
+        p.associations.clear()
+        p.birth_witnesses.clear()
+        p.death_witnesses.clear()
+        p.fields = search_fields(p.fields)
+        p.birth_fields = search_fields(p.birth_fields)
+        p.death_fields = search_fields(p.death_fields)
+        for name in mut p.names { name.parts.clear() }
+        for event in mut p.events {
+            event.fields = search_fields(event.fields)
+            event.witnesses.clear()
+        }
+    }
+}

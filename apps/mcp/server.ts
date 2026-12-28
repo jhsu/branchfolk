@@ -34,7 +34,7 @@ type Snapshot={
 }
 type Listing={id:string;title:string;revision:number;role:string;people:number|null}
 
-class ToolError extends Error {}
+export class ToolError extends Error {}
 async function result(run:()=>Promise<object>):Promise<CallToolResult> {
   try {
     const data=await run()
@@ -74,7 +74,7 @@ export function createServer(url:string,token:string) {
     throw new Error("Expected an HTTPS origin or local loopback origin.")
   if(!/^bf_(edit|read)_[0-9a-f]{64}$/.test(token)) throw new Error("Invalid MCP token.")
   const writable=token.startsWith("bf_edit_")
-  const server=new McpServer({name:"branchfolk",version:"1.0.0"})
+
   // Never accept caller-supplied destinations, credentials, or raw HTTP requests.
   async function request<T>(path:string,body?:object):Promise<T> {
     const res=await fetch(`${base.origin}/api/trees${path}`,{
@@ -94,6 +94,11 @@ export function createServer(url:string,token:string) {
     }
     return await res.json() as T
   }
+  return treeServer(request,writable,false)
+}
+
+export function treeServer(request:<T>(path:string,body?:object)=>Promise<T>,writable:boolean,desktop:boolean) {
+  const server=new McpServer({name:"branchfolk",version:"1.0.0"})
   // Always start with a freshly projected snapshot: grants can change without
   // a tree revision bump. Relationship indices are local to this projection.
   const snapshot=(id:string)=>request<Snapshot>(`/${id}`)
@@ -107,7 +112,7 @@ export function createServer(url:string,token:string) {
   }
   const read={readOnlyHint:true,openWorldHint:false}
   server.registerTool("list_trees",{
-    description:"List the signed-in account's active family trees and roles. Counts may be hidden.",
+    description:desktop?"List local, unlinked trees on this Mac.":"List the signed-in account's active family trees and roles. Counts may be hidden.",
     inputSchema:page,annotations:read
   },({offset,limit})=>result(async()=>{
     const trees=await request<Listing[]>("")

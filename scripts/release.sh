@@ -87,6 +87,7 @@ else
     sign "$framework/Versions/B/$helper"
   done
   sign "$framework"
+  sign "$app/Contents/MacOS/branchfolk-mcp"
   sign "$app"
   ditto -c -k --keepParent "$app" "$work/app.zip"
   notarize "$work/app.zip" "$app"
