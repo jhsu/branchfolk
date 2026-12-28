@@ -56,7 +56,7 @@ priv fn cached_trees(mut s: State) needs { database.Native, std.sys.Fs, std.sys.
     local_schema(s.local.root)?
     {
         defer database.Native.close()
-        for row in database.rows("SELECT json_object('id',remote,'title',title,'count',json_array_length(snapshot,'$.tree.people'),'role',json_extract(snapshot,'$.role')) FROM copies WHERE profile=?",[profile])? {
+        for row in database.rows("SELECT json_object('id',remote,'title',title,'count',json_array_length(snapshot,'$.tree.people'),'role',json_extract(snapshot,'$.role')) FROM copies WHERE profile=? AND json_valid(snapshot) AND json_array_length(snapshot,'$.tree.people')>0 ORDER BY rowid",[profile])? {
             cached.trees.push(database.decode<shared.Remote>(row)?)
         }
         database.commit()?
@@ -82,7 +82,7 @@ priv fn sync_next(mut s: State, mut cmds: ui.Cmds<Msg>) needs { Device, database
         if key.is_empty() || row.key == s.local.copy || (row.link && row.local == s.local.id) { key = row.key.clone() }
     }
     let fresh = open_copy(s,key)?
-    replace_tree(mut s,move fresh)
+    switch_tree(mut s,move fresh)
 }
 
 // All-files mode stages one private attachment per response. Only the
@@ -249,7 +249,7 @@ priv fn pick(mut s: State, action: u64, index: u64, mut cmds: ui.Cmds<Msg>) need
         let id = s.picker.locals[index].id.clone()
         if action == 8 {
             let fresh = open_local(s.local.root,s.local.owner,"",id)?
-            replace_tree(mut s,move fresh)
+            switch_tree(mut s,move fresh)
             return
         }
         if !s.picker.online || !s.picker.can_publish { return }
@@ -284,7 +284,7 @@ priv fn pick(mut s: State, action: u64, index: u64, mut cmds: ui.Cmds<Msg>) need
     }
     if action == 6 && row.saved {
         let fresh = open_copy(s,row.key)?
-        replace_tree(mut s,move fresh)
+        switch_tree(mut s,move fresh)
     }
     if action == 7 && row.saved {
         if s.picker.confirm != row.key { s.picker.confirm = row.key.clone(); return }

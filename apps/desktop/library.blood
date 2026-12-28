@@ -21,10 +21,13 @@ priv fn empty_library(root: str, owner: str) -> State {
     }
 }
 
-priv fn startup(root: str, owner: str, file: str, existing: str, library: bool) -> State needs { database.Native, std.sys.Random, std.sys.Clock, std.sys.Fs, std.sys.Env } fails { std.sys.IoError } {
+priv fn startup(root: str, owner: str, file: str, existing: str, library: bool) -> State needs { Device, database.Native, std.sys.Random, std.sys.Clock, std.sys.Fs, std.sys.Env } fails { std.sys.IoError } {
     let s = if library { empty_library(root,owner) } else { open_local(root,owner,file,existing)? }
     s.connection = configured_connection(std.sys.Env.var("FAMILY_SERVER"))
-    if library { cached_trees(mut s)? }
+    if library {
+        restore_login(mut s) catch { std.sys.IoError { .. } => s.connection.notice = "Saved login unavailable." }
+        resume_library(mut s)?
+    }
     s
 }
 
@@ -71,9 +74,9 @@ priv fn delete_local(root: str, id: str) -> bool needs { database.Native, std.sy
     true
 }
 
-priv fn show_import(mut s: State, move fresh: State) {
+priv fn show_import(mut s: State, move fresh: State) needs { database.Native, std.sys.Fs } {
     if !fresh.tree.error.is_empty() { s.picker.message = fresh.tree.error.clone(); return }
-    replace_tree(mut s,move fresh)
+    switch_tree(mut s,move fresh)
 }
 
 priv fn library_action(mut s: State, move action: LibraryAction, mut cmds: ui.Cmds<Msg>) needs { Photos, Device, database.Native, std.sys.Random, std.sys.Clock, std.sys.Fs, std.sys.Env } fails { std.sys.IoError } {
@@ -106,7 +109,7 @@ priv fn library_action(mut s: State, move action: LibraryAction, mut cmds: ui.Cm
             show_import(mut s,move fresh)
         }
         .Close => {
-            replace_tree(mut s,empty_library(root,owner))
+            switch_tree(mut s,empty_library(root,owner))
             manage(mut s,false,mut cmds)?
         }
         .ConfirmDelete(id) => {
@@ -115,7 +118,7 @@ priv fn library_action(mut s: State, move action: LibraryAction, mut cmds: ui.Cm
                 s.picker.message = "Tree unavailable or linked. Refresh and remove its offline copy first."
                 return
             }
-            if id == s.local.id { replace_tree(mut s,empty_library(root,owner)) }
+            if id == s.local.id { switch_tree(mut s,empty_library(root,owner)) }
             manage(mut s,false,mut cmds)?
         }
         other => library_input(mut s,move other)

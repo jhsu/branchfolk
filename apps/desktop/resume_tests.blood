@@ -1,0 +1,82 @@
+namespace desktop
+
+test "launch reopens the last local tree, honors an explicit choice and forgets closed or deleted trees" {
+    provide { std.sys.Host, database.Native, Device, Photos } {
+        let temp = std.r#test.TempDir.with_prefix("resume-local")?
+        defer temp.close_quiet()
+        let root = temp.path()
+        let s = startup(root,"","","",true)?
+        let first = new_local(root,"First","One")?
+        let id = first.local.id.clone()
+        show_import(mut s,move first)
+        show_import(mut s,new_local(root,"Second","Two")?)
+        assert startup(root,"","","",true)?.local.id == s.local.id
+        assert startup(root,"","",id,false)?.local.id == id
+        assert startup(root,"different","","",true)?.picker.open
+        let cmds = ui.Cmds.new<Msg>()
+        manage(mut s,false,mut cmds)?
+        library_action(mut s,.Close,mut cmds)?
+        let next = startup(root,"","","",true)?
+        assert next.picker.open && next.picker.locals.len() == 2
+        pick(mut next,8,0,mut cmds)?
+        assert startup(root,"","","",true)?.local.id == id
+        assert delete_local(root,id)?
+        assert startup(root,"","","",true)?.picker.open
+    }
+}
+
+test "a cached tree is selectable and resumes with pending drafts only for its saved profile" {
+    provide { std.sys.Host, database.Native, Device } {
+        let temp = std.r#test.TempDir.with_prefix("resume-copy")?
+        defer temp.close_quiet()
+        let root = temp.path()
+        let s = empty_library(root,"")
+        s.connection = Connection { user: "owner", account: "test" }
+        account_mapping(mut s,"saved")?
+        let row = Choice { remote: shared.Remote { id: "remote", title: "Offline tree", role: "owner", count: 1 } }
+        let replica = shared.Replica { id: "remote", role: "owner", revision: 1,
+            tree: shared.Tree { bundled: true, people: [shared.Person { uid: "stable", id: "first", name: "Before", editable: true }] } }
+        local_schema(root)?
+        {
+            defer database.Native.close()
+            apply_pull(mut row,replica,profile_key(s))?
+        }
+        resume_library(mut s)?
+        assert s.picker.open && !s.picker.online && s.picker.choices.len() == 1
+        assert s.picker.choices[0].saved && s.picker.choices[0].remote.title == "Offline tree"
+        let cmds = ui.Cmds.new<Msg>()
+        pick(mut s,6,0,mut cmds)?
+        begin_edit(mut s)
+        s.draft.name = "Unsynced"
+        assert save_local(mut s)?.is_empty()
+        let next = empty_library(root,"")
+        next.connection.offline = true
+        account_mapping(mut next,"missing")?
+        assert next.connection.user.is_empty()
+        resume_library(mut next)?
+        assert next.picker.open && next.picker.choices.is_empty()
+        next.connection.user = "different"
+        resume_library(mut next)?
+        assert next.picker.open && next.picker.choices.is_empty()
+        next.connection = s.connection.clone()
+        next.connection.server = "https://other.example"
+        resume_library(mut next)?
+        assert next.picker.open && next.picker.choices.is_empty()
+        next.connection = Connection { offline: true }
+        account_mapping(mut next,"saved")?
+        assert next.connection.user == "owner" && next.connection.offline
+        resume_library(mut next)?
+        assert !next.picker.open && next.local.copy == row.key && next.local.pending == 1
+        assert next.tree.people[0].name == "Unsynced" && next.connection.user == "owner"
+        database.begin(root)?
+        {
+            defer database.Native.close()
+            database.exec("UPDATE copies SET snapshot='invalid' WHERE key=?",[row.key])?
+            database.commit()?
+        }
+        let fallback = empty_library(root,"")
+        fallback.connection = s.connection.clone()
+        resume_library(mut fallback)?
+        assert fallback.picker.open && fallback.picker.choices.is_empty()
+    }
+}

@@ -470,7 +470,10 @@ Run `sh apps/server/test-google.sh` for an isolated mock-provider test.
 
 ### Offline desktop
 
-Launch without a file or click **Trees** in the footer. No login is required for local trees.
+Launch without a file to reopen the last tree you used. Click **Trees** in the
+footer to switch trees. **Close Tree** leaves the picker open on the next launch.
+Local trees need no login. Opening a file or passing `--tree ID` overrides the
+saved selection.
 
 - **New Tree** asks for a tree name and the first person’s full name. **Create Tree** saves it on this Mac.
 - **Import Tree** opens a file chooser for GEDCOM or GEDZIP. Importing identical content reopens the saved tree with its edits.
@@ -521,8 +524,11 @@ Connection failures retry automatically. A conflict or access error pauses
 that tree for manual review. Unchecking a tree skips the manual run only.
 Use manual sync to download remote changes when there are no pending edits.
 Use **Open** to
-work from an existing copy. A saved Keychain login can reopen cached trees
-while the server is unreachable. Session-only logins require reapproval
+work from an existing copy. At startup, Branchfolk checks the saved Keychain
+login for this server and lists matching synced trees under **Offline Copies**
+without waiting for the network. If the last tree was a saved copy, it opens
+with pending edits intact. If unavailable, the picker opens instead. Use
+**Refresh** to see available server trees. Session-only logins require reapproval
 after quitting. **Remove copy** deletes the cached snapshot; local imports
 remain. Disconnecting does not erase offline data.
 
@@ -682,7 +688,7 @@ apps/desktop/run.sh "/path/to/family.ged"
 apps/desktop/run.sh "/path/to/family.gedzip"
 ```
 
-Omit the file argument to open the tree picker. The launcher checks for
+Omit the file argument to resume the last tree or open the picker. The launcher checks for
 changes on every run and uses Blood's build cache.
 
 To render the example directly, run `mkdir -p dist/screenshots` then

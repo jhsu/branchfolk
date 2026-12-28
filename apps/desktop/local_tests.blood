@@ -63,6 +63,13 @@ test "an explicitly linked original sends pending edits once and retains its loc
         let reopened = open_copy(s,row.key)?
         assert reopened.local.pending == 0 && reopened.tree.people[0].uid == original
         assert reopened.tree.people[0].name == "Edited"
+        switch_tree(mut s,move reopened)
+        let next = empty_library(temp.path(),"")
+        resume_library(mut next)?
+        assert next.picker.open && next.picker.choices.is_empty()
+        next.connection.user = "owner"
+        resume_library(mut next)?
+        assert next.local.copy == row.key && next.local.id == s.local.id && !next.picker.open
         s.connection.user = "other"
         assert (try open_copy(s,row.key)).is_err()
     }

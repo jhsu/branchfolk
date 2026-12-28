@@ -624,6 +624,7 @@ pub fn main() -> u8 {
         }
         defer tmp.close_quiet()
         state.scratch = tmp.path().clone()
+        if !args.is_empty() && !render { remember_tree(mut state) }
         if unrestricted && bundled == 1 { Photos.start_mcp(root) }
         launch(move state)
     }

@@ -73,7 +73,10 @@ priv fn saved_account(mut s: State) needs { database.Native, Device, std.sys.Fs 
     if s.connection.temporary || !valid_origin(s.connection.server) { return }
     let bytes = Vec.zeroed_u8(32)
     if Device.connect(s.connection.server,"",6,mut bytes) != 32 { return }
-    let key = std.enc.hex_str(bytes)
+    account_mapping(mut s,std.enc.hex_str(bytes))?
+}
+
+priv fn account_mapping(mut s: State, move key: str) needs { database.Native, std.sys.Fs } fails { std.sys.IoError } {
     local_schema(s.local.root)?
     defer database.Native.close()
     if s.connection.offline {

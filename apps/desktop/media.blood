@@ -145,7 +145,7 @@ priv fn launch(move state: State) -> u8 needs { ui.WindowHost, std.sys.Fs, std.s
                     if action == 2 { s.auto_sync = AutoSync { scheduled: s.auto_sync.scheduled } }
                     if action == 2 && (!s.local.copy.is_empty() || s.tree.people.is_empty()) {
                         let old = s.local.clone()
-                        replace_tree(mut s,empty_library(old.root,old.owner))
+                        switch_tree(mut s,empty_library(old.root,old.owner))
                         manage(mut s,false,mut cmds) catch { std.sys.IoError { .. } => sync_failure(mut s) }
                     }
                 }
@@ -187,6 +187,9 @@ priv fn launch(move state: State) -> u8 needs { ui.WindowHost, std.sys.Fs, std.s
             if !started {
                 Photos.dock_icon()
                 Photos.start_updates()
+                if !state.connection.user.is_empty() {
+                    let _ = runner.send(mut state,1,.AutoSync) { mut s, move _msg, mut cmds => schedule_sync(mut s,mut cmds) }
+                }
                 started = true
             }
             let changed = false
