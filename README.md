@@ -25,7 +25,7 @@ a tree on the web, choose which relatives each person can see or edit, and
    Continue only if the downloaded DMG reports `OK`.
 3. Open the DMG, drag **Branchfolk** into **Applications**, then open it from there.
 
-Version 0.2.0 is ad hoc signed and hasn’t been notarized by Apple. If macOS
+Version 0.3.0 is ad hoc signed and hasn’t been notarized by Apple. If macOS
 blocks the first launch and you trust the download, go to **System Settings →
 Privacy & Security → Open Anyway**. To update this version, quit Branchfolk
 and repeat the installation steps, choosing **Replace** when prompted.
@@ -569,6 +569,11 @@ remain. Disconnecting does not erase offline data.
   and syncing edits are separate steps; if interrupted, link the matching import.
 
 ### Multimedia and GEDZIP
+
+Choose **View → Media** to scroll through the current selection’s files
+from oldest to newest. Click a file to preview it. The timeline uses linked
+event dates first, then years in titles or filenames. It labels files grouped
+by a person’s birth year and puts undated files last.
 
 Choose **Person details → Multimedia → Attach media** on macOS or web.
 Select one image, audio clip, video, PDF or text file (up to 8 MiB). Tree
