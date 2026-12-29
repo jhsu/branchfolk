@@ -1,0 +1,6 @@
+#!/bin/sh
+# One changeset can cover several commits. Never block or stage files.
+if ! git diff --cached --quiet -- apps shared database &&
+   git diff --cached --quiet --diff-filter=AM -- '.changeset/*.md'; then
+  echo "User-facing change? Run bun run changeset and commit the generated note before release." >&2
+fi

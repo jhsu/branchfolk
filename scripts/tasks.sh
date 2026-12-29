@@ -34,6 +34,14 @@ case "$task" in
     command -v docker >/dev/null || echo "Docker is required for Cloudflare stack tests and deploys." >&2
     node -e 'if(parseInt(process.versions.node)<24) throw Error("Node 24+ required")'
     blood pkg fetch
+    bun install --frozen-lockfile
+    if [[ -z ${CI:-} ]] && git rev-parse --git-dir >/dev/null 2>&1 && ! git config --get core.hooksPath >/dev/null; then
+      hook=$(git rev-parse --git-path hooks/pre-commit)
+      if [[ ! -e $hook && ! -L $hook ]]; then
+        mkdir -p "$(dirname "$hook")"
+        install -m 755 scripts/pre-commit "$hook"
+      fi
+    fi
     (cd apps/mcp && bun install --frozen-lockfile)
     (cd infrastructure/cloudflare && bun install --frozen-lockfile)
     ;;

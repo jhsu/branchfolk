@@ -35,6 +35,9 @@ fi
 mkdir -p dist
 work=$(mktemp -d "$PWD/dist/release.XXXXXX")
 trap 'rm -rf "$work"' EXIT
+if [[ $mode == publish ]]; then
+  node scripts/release-notes.mjs > "$work/notes.md"
+fi
 sparkle=2.11.1
 archive="$PWD/dist/Sparkle-$sparkle.tar.xz"
 if [[ ! -f $archive ]]; then
@@ -129,6 +132,6 @@ mv "$dmg" "$out/"
 echo "$out/$file"
 if [[ $mode == publish ]]; then
   gh release create "$tag" -R "$repo" --latest --title "Branchfolk $version" \
-    --notes "Apple silicon · macOS 15 or later. Open the DMG and drag Branchfolk into Applications." \
+    --notes-file "$work/notes.md" \
     "$out/$file" "$out/SHA256SUMS" "$out/appcast.xml"
 fi

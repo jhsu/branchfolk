@@ -3,6 +3,10 @@
   "private": true,
   "version": "0.2.0",
   "scripts": {
+    "changeset": "changeset",
+    "changeset:status": "changeset status --verbose --allow-no-changes",
+    "release:version": "changeset version",
+    "release:notes": "node scripts/release-notes.mjs",
     "setup": "bash scripts/tasks.sh setup",
     "dev": "bash scripts/tasks.sh dev",
     "mcp": "bun apps/mcp/server.ts",

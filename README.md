@@ -555,12 +555,18 @@ remain. Disconnecting does not erase offline data.
   and sync the existing link or choose **Link existing tree**.
   Creation uploads the complete original GEDCOM or GEDZIP,
   including embedded files. External files beside a GEDCOM stay local.
-- Sync compares each edited profile with its last downloaded version. A
-  conflicting profile stops that tree's update and keeps both versions.
-  Review the two copies and make the profile values agree before retrying.
+- If sync pauses for a profile conflict, open **Trees → Resolve conflicts**
+  on the affected tree. A conflict during manual sync opens the comparison
+  automatically. The Mac fetches the latest server copy without replacing
+  your pending edits. Changes made on only one side are preselected.
+  Choose **This Mac** or **Server** for each difference, or **Keep mine**
+  or **Keep server** for a whole profile. Each timeline, recorded names list,
+  and set of notes and sources is selected as a group.
+- **Resolve & sync** sends the choices along with other pending changes for
+  the tree and resumes the sync. **Back to Trees** discards the choices and
+  keeps your drafts. If either copy changes during review, compare again.
   Trees synced earlier in the same run remain saved. Publishing the original
   and syncing edits are separate steps; if interrupted, link the matching import.
-  Interactive conflict merging is not available.
 
 ### Multimedia and GEDZIP
 
@@ -703,6 +709,29 @@ changes on every run and uses Blood's build cache.
 To render the example directly, run `mkdir -p dist/screenshots` then
 `dist/branchfolk --preview-example` or `dist/branchfolk --preview-example --command`.
 
+### Changesets and GitHub release notes
+
+For each user-facing change, run `bun run changeset` and commit the generated
+`.changeset/*.md` file with the change. Choose patch for fixes, minor for new
+features or major for breaking changes. Write a short public summary without
+family data. One note can cover several commits. For example:
+
+```sh
+bun run changeset --patch branchfolk -m "Keep the fan chart centered after adding a relative."
+bun run changeset:status
+```
+
+Local `bun run setup` installs a nonblocking pre-commit reminder when Git uses
+the default hooks directory and no pre-commit hook exists. It never stages files.
+Skip notes for internal work that doesn't affect users.
+
+Before tagging a release, run `bun run release:version` once. Changesets bumps
+the root version, writes `CHANGELOG.md` and removes the consumed notes. Review
+`bun run release:notes`, then commit the version, changelog and note deletions
+together. Tag that commit as `v<version>`. The desktop publisher uses the
+latest changelog entry and installation instructions for the GitHub release.
+It stops if notes remain pending or the changelog doesn't match the version.
+
 ### Desktop distribution
 
 `bun run package:desktop` creates an ad hoc signed release build for local
@@ -733,7 +762,7 @@ export BRANCHFOLK_RELEASE_REPO=owner/branchfolk-downloads
 
 Back up the Sparkle private key securely from Keychain. Reuse the same key,
 Apple team, bundle identifier and downloads URL for future updates. Never
-commit credentials. Before each release, bump `version` in `package.json`
+commit credentials. Prepare the release with Changesets as described above
 (stable `major.minor.patch`, minor and patch 0–99). The internal bundle
 version adds one to the major component so it is positive even before 1.0.
 
