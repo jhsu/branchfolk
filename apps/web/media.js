@@ -27,8 +27,13 @@ export function linkFolder(files) {
   }
 }
 
+function available(file) {
+  return file.path && file.mime && (file.attachment || (example && demos.has(file.path)) ||
+    (bundled ? file.content : local.has(file.path)))
+}
+
 export function source(file) {
-  if (!file.path || !file.mime) return null
+  if (!available(file)) return null
   if (file.attachment) return `/api/trees/${treeId}/media/${file.attachment}`
   if (example && demos.has(file.path)) return "/" + file.path
   if (urls.has(file)) return urls.get(file)
@@ -85,22 +90,28 @@ export function fillPortrait(el, person) {
   next()
 }
 
-function viewPhoto(url, title) {
+function previewDialog(title) {
   const dialog = document.createElement("dialog")
   dialog.className = "photo-view"
   dialog.setAttribute("aria-label", title)
   const bar = append(dialog, "div")
   append(bar, "strong", title)
   const close = append(bar, "button", "×")
-  close.setAttribute("aria-label", "Close photo")
+  close.setAttribute("aria-label", "Close preview")
   close.onclick = () => dialog.close()
-  const img = append(dialog, "img")
-  img.alt = title
-  img.src = url
   dialog.onclose = () => dialog.remove()
   dialog.onclick = e => { if (e.target === dialog) dialog.close() }
   document.body.append(dialog)
   dialog.showModal()
+  return dialog
+}
+
+function viewPhoto(url,title) {
+  const dialog = previewDialog(title)
+  const img = append(dialog,"img")
+  img.alt = title
+  img.onerror = () => { img.replaceWith("Preview unavailable") }
+  img.src = url
 }
 
 function append(parent, tag, text) {
@@ -134,9 +145,7 @@ export function mediaPanel(panel, person, chooseFolder, attach) {
       append(group, "small", [file.format || file.mime, ref.context].filter(Boolean).join(" · "))
       const url = source(file)
       if (!url) {
-        const reason = !file.path ? "External or unsafe path" : !file.mime ? "Unsupported format"
-          : bundled ? "Missing from GEDZIP" : local.size ? "File not found" : "Folder required"
-        append(group, "small", reason + ": " + file.reference)
+        append(group, "small", unavailable(file) + ": " + file.reference)
         continue
       }
       if (/^(audio|video|image)\//.test(file.mime)) {
@@ -166,4 +175,156 @@ export function mediaPanel(panel, person, chooseFolder, attach) {
       download.download = file.path.split("/").at(-1)
     }
   }
+}
+
+function mediaYear(text) {
+  return Number(text?.match(/(?:^|\D)([1-9]\d{3})(?!\d)/)?.[1]) || Infinity
+}
+
+function eventDate(person, context) {
+  if (!context || context === "Family") return
+  if (context === "BIRT") return person.birth
+  if (context === "DEAT") return person.death
+  const matches = person.events?.filter(e => e.tag === context)
+  // GEDCOM links carry the event tag, but no index for repeated events.
+  if (matches?.length === 1) return matches[0].date
+}
+
+export function timelineFiles(people, visible) {
+  const entries = new Map()
+  people.forEach((person, id) => {
+    if (visible && !visible.has(id)) return
+    for (const ref of person.media) {
+      const obj = objects[ref.object]
+      for (const file of obj.files) {
+        const title = ref.title || file.title || file.reference || obj.id
+        if (!entries.has(file)) entries.set(file, {file, title, names:new Map(), year:Infinity, basis:""})
+        const item = entries.get(file)
+        item.names.set(id, person.name)
+        const date = eventDate(person, ref.context)
+        const year = mediaYear(date)
+        if (year < item.year) {
+          item.year = year
+          item.basis = `${ref.context} · ${date}`
+        }
+        if (!ref.context) item.birth = mediaYear(person.birth)
+      }
+    }
+  })
+  for (const item of entries.values()) {
+    if (isFinite(item.year)) continue
+    const {file,title} = item
+    const year = mediaYear([title,file.title,file.path?.split("/").at(-1)].join(" "))
+    if (isFinite(year)) {
+      item.year = year
+      item.basis = "Year in title or filename"
+    } else if (item.names.size === 1 && isFinite(item.birth)) {
+      item.year = item.birth
+      item.basis = "Grouped by birth year"
+    }
+  }
+  return [...entries.values()].sort((a,b) => a.year-b.year)
+}
+
+function unavailable(file) {
+  return !file.path ? "External or unsafe path" : !file.mime ? "Unsupported format"
+    : bundled ? "Missing from GEDZIP" : local.size ? "File not found" : "Folder required"
+}
+
+async function previewFile(file, url, title) {
+  if (file.mime.startsWith("image/")) return viewPhoto(url, title)
+  const dialog = previewDialog(title)
+  const status = append(dialog,"p","Loading preview…")
+  const download = append(dialog,"a","Download file")
+  download.href = url
+  download.download = file.path.split("/").at(-1)
+  const failed = () => { status.textContent = "Preview unavailable" }
+  if (/^(audio|video)\//.test(file.mime)) {
+    const player = document.createElement(file.mime.split("/")[0])
+    status.before(player)
+    player.controls = true
+    player.onloadedmetadata = () => { status.textContent = "" }
+    player.onerror = failed
+    player.src = url
+    dialog.addEventListener("close", () => player.pause())
+    return
+  }
+  try {
+    const response = await fetch(url)
+    if (!response.ok) throw Error()
+    if (file.mime === "text/plain") {
+      status.textContent = await response.text()
+    } else if (file.mime === "application/pdf") {
+      const blob = new Blob([await response.arrayBuffer()], {type:"application/pdf"})
+      if (!dialog.open) return
+      const frame = document.createElement("iframe")
+      frame.title = title
+      frame.src = URL.createObjectURL(blob)
+      dialog.addEventListener("close", () => URL.revokeObjectURL(frame.src))
+      status.replaceWith(frame)
+    } else failed()
+  } catch { failed() }
+}
+
+export function openTimeline(dialog, people, visible, chooseFolder) {
+  const items = timelineFiles(people, visible)
+  dialog.onclose?.()
+  const bar = append(dialog,"div")
+  append(bar,"h2","Media timeline")
+  const close = append(bar,"button","Close")
+  close.onclick = () => dialog.close()
+  const feed = append(dialog,"article")
+  feed.tabIndex = 0
+  if (!items.length) append(feed,"p","No media for the people in this view.")
+  if (!example && !bundled && items.some(({file}) => !file.attachment)) {
+    const link = append(feed,"button",local.size ? "Change media folder" : "Link media folder")
+    link.onclick = chooseFolder
+  }
+  // Delay decoding archive photos until they approach the viewport.
+  const photos = new Map()
+  const observer = new IntersectionObserver(entries => {
+    for (const entry of entries) {
+      if (!entry.isIntersecting) continue
+      const cover = entry.target
+      observer.unobserve(cover)
+      cover.firstChild.src = source(photos.get(cover))
+      photos.delete(cover)
+    }
+  }, {root:feed, rootMargin:"400px"})
+  let previous, grid
+  for (const {file,title,names,year,basis} of items) {
+    if (year !== previous) {
+      append(feed,"h3",isFinite(year) ? String(year) : "Undated")
+      grid = append(feed,"div")
+      previous = year
+    }
+    const card = append(grid,"button")
+    const kind = file.mime.split("/")[0]
+    const cover = append(card,"span",file.mime === "application/pdf" ? "PDF" : kind || "File")
+    if (available(file) && kind === "image") {
+      const img = document.createElement("img")
+      img.alt = ""
+      img.loading = "lazy"
+      img.onerror = () => { cover.textContent = "Preview unavailable" }
+      cover.replaceChildren(img)
+      photos.set(cover,file)
+      observer.observe(cover)
+    }
+    append(card,"strong",title)
+    append(card,"small",[...names.values()].join(", "))
+    if (basis) append(card,"small",basis)
+    if (available(file)) {
+      card.setAttribute("aria-haspopup","dialog")
+      card.onclick = () => previewFile(file,source(file),title)
+    } else {
+      card.disabled = true
+      append(card,"small",unavailable(file))
+    }
+  }
+  dialog.onclose = () => {
+    observer.disconnect()
+    dialog.replaceChildren()
+    dialog.onclose = null
+  }
+  if (!dialog.open) dialog.showModal()
 }

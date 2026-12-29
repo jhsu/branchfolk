@@ -104,7 +104,7 @@ export default {
       asset.search = ""
       const file = await env.ASSETS.fetch(asset.toString())
       const result = new Response(file.body,file)
-      result.headers.set("Content-Security-Policy", "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' blob:; media-src 'self' blob:; object-src 'none'; frame-ancestors 'none'; base-uri 'none'")
+      result.headers.set("Content-Security-Policy", "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' blob:; media-src 'self' blob:; object-src 'none'; frame-src 'self' blob:; connect-src 'self' blob:; frame-ancestors 'none'; base-uri 'none'")
       result.headers.set("Referrer-Policy","no-referrer")
       result.headers.set("X-Content-Type-Options","nosniff")
       if (asset.pathname === "/index.html") result.headers.set("Cache-Control","no-store")

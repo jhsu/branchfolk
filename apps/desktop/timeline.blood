@@ -1,0 +1,135 @@
+namespace desktop
+
+priv struct TimelineItem {
+    key: PhotoKey
+    title: str
+    people: Vec<u64> = []
+    year: u64 = std.u64.MAX
+    basis: str = ""
+    birth: u64 = std.u64.MAX
+}
+
+priv struct MediaTimeline {
+    open: bool = false
+    items: Vec<TimelineItem> = []
+}
+
+priv fn media_year(text: str) -> u64 {
+    let digits: u64 = 0
+    let year: u64 = 0
+    for c in text.chars() {
+        if c >= 48 && c <= 57 {
+            digits += 1
+            if digits <= 4 { year = year*10+c.to_u64()-48 }
+        } else {
+            if digits == 4 && year >= 1000 { return year }
+            digits = 0
+            year = 0
+        }
+    }
+    if digits == 4 && year >= 1000 { year } else { std.u64.MAX }
+}
+
+priv fn media_event(p: shared.Person, context: str) -> str {
+    if context.is_empty() || context == "Family" { return "" }
+    if context == "BIRT" { return p.birth.clone() }
+    if context == "DEAT" { return p.death.clone() }
+    let date = ""
+    let found = false
+    for event in p.events {
+        if event.tag != context { continue }
+        if found { return "" }
+        found = true
+        date = event.date.clone()
+    }
+    date
+}
+
+priv fn media_timeline(s: State) -> MediaTimeline {
+    let items: Vec<TimelineItem> = []
+    let indices: Map<PhotoKey,u64> = Map.new()
+    for id in 0..s.tree.people.len() {
+        if filtered(s) && !s.graph.nodes[id].placed { continue }
+        let .Some(p) = s.tree.people.get_view(id) else { continue }
+        for a in p.media {
+            let .Some(obj) = s.tree.objects.get_view(a.object) else { continue }
+            let date = media_event(p,a.context)
+            let year = media_year(date)
+            for j in 0..obj.files.len() {
+                let key = PhotoKey { object: a.object,file: j }
+                let i = indices.lookup(key) ?? items.len()
+                if i == items.len() {
+                    let .Some(f) = obj.files.get_view(j) else { continue }
+                    let title = if !a.title.is_empty() { a.title.clone() } else if !f.title.is_empty() { f.title.clone() } else { f.reference.clone() }
+                    indices.insert(key,i)
+                    items.push(TimelineItem { key: key,title: move title })
+                }
+                if !items[i].people.contains(id) { items[i].people.push(id) }
+                if year < items[i].year {
+                    items[i].year = year
+                    items[i].basis = "${a.context} · $date"
+                }
+                if a.context.is_empty() { items[i].birth = media_year(p.birth) }
+            }
+        }
+    }
+    for item in mut items {
+        if item.year != std.u64.MAX { continue }
+        let .Some(f) = s.tree.objects[item.key.object].files.get_view(item.key.file) else { continue }
+        let parts = f.path.split("/")
+        item.year = media_year("${item.title} ${f.title} ${parts[parts.len()-1]}")
+        if item.year != std.u64.MAX { item.basis = "Year in title or filename" }
+        else if item.people.len() == 1 && item.birth != std.u64.MAX {
+            item.year = item.birth
+            item.basis = "Grouped by birth year"
+        }
+    }
+    items.sort_by { (a: TimelineItem,b: TimelineItem) -> Ordering =>
+        if a.year < b.year { .Less } else if a.year > b.year { .Greater } else { .Equal }
+    }
+    MediaTimeline { open: true,items: move items }
+}
+
+priv fn timeline_view(s: State,mut v: ui.View<Msg>) {
+    let muted = v.style(ui.Style { color: .Some(ui.Color.from_rgb(0xabc5ba,1.0)) })
+    let shade = v.style(ui.Style { overlay: true,blocks_input: true,bg: .Some(ui.Color.from_rgb(0x142120,1.0)) })
+    let wide = v.width() >= 660.0
+    v.col("timeline",ui.Box { h: .Fill,pad: ui.Insets.all(16.0),gap: 12.0,style: shade }) { mut v =>
+        v.key(.Escape,ui.Mods {},.Dismiss)
+        v.row("title",ui.Box { align: .Center }) { mut v =>
+            v.text("name","Media timeline  ·  ${s.timeline.items.len()} files",muted)
+            v.space()
+            press(mut v,"close","Close",.Dismiss)
+        }
+        if !s.media_notice.is_empty() { v.text("notice",s.media_notice,muted) }
+        if s.timeline.items.is_empty() { v.text("empty","No media for the people in this view.",muted) }
+        v.scroll("files",ui.Box { h: .Fill,gap: 8.0 }) { mut v =>
+            let previous: u64 = 0
+            for item in s.timeline.items {
+                if previous != item.year {
+                    previous = item.year
+                    v.text("year$previous",if previous == std.u64.MAX { "Undated" } else { "$previous" },ui.StyleId.none())
+                }
+                let k = item.key
+                let .Some(f) = s.tree.objects[k.object].files.get_view(k.file) else { continue }
+                let names: Vec<str> = []
+                for id in item.people { names.push(s.tree.people[id].name.clone()) }
+                let info = std.text.join(names,", ")
+                let available = !f.path.is_empty() && !f.mime.is_empty() && (!s.tree.bundled || !f.content.is_empty() || !s.local.copy.is_empty())
+                v.row("file${k.object}-${k.file}",ui.Box { align: .Center,gap: 12.0,pad: ui.Insets.all(10.0),style: row_style(mut v) }) { mut v =>
+                    if photo_at(s.gallery,k) is .Some(photo) {
+                        v.image("photo",scaled(photo,if wide { 144.0 } else { 72.0 },94.0),photo.image)
+                    }
+                    v.col("caption",ui.Box { w: .Fill,gap: 4.0 }) { mut v =>
+                        v.text("title",item.title,ui.StyleId.none())
+                        v.text("people",info,muted)
+                        if !item.basis.is_empty() { v.text("basis",item.basis,muted) }
+                        if !wide || !available { v.text("type",if available { f.mime.clone() } else { "Unavailable" },muted) }
+                    }
+                    if wide && available { v.text("format",f.mime,muted) }
+                }
+                if available { v.on_click(.OpenMedia { object: k.object,file: k.file }) }
+            }
+        }
+    }
+}

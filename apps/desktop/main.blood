@@ -4,6 +4,7 @@ priv enum Msg {
     Codes { action: CodeAction }
     Section { name: str }
     ShowMap
+    ShowTimeline
     HighlightHome { index: u64 }
     ConfirmLink
     OpenMap { url: str }
@@ -85,6 +86,7 @@ priv struct State {
     local: Local = Local {}
     graph: Graph
     sideways: bool = false
+    timeline: MediaTimeline = MediaTimeline {}
     atlas: Atlas = Atlas {}
     fan: Vec<Sector> = []
     tree_camera: Option<Camera> = .None
@@ -333,6 +335,7 @@ priv fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .ChooseDate { .. } => ()
         .AttachMedia => ()
         .ShowMap => ()
+        .ShowTimeline => { s.media_notice = ""; s.timeline = media_timeline(s) }
         .HighlightHome(i) => s.atlas.selected = .Some(i)
         .ConfirmLink => ()
         .OpenMap { .. } => ()
@@ -342,7 +345,7 @@ priv fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             search_names(mut s.finder, s.tree, s.registers, "")
             cmds.focus(ui.key("window").child("shade").child("command").child("input"))
         }
-        .Dismiss => { s.finder = Finder {}; s.atlas = Atlas {} }
+        .Dismiss => { s.finder = Finder {}; s.atlas = Atlas {}; s.timeline = MediaTimeline {} }
         .Filter(value) => search_slot(mut s,move value)
         .Next => advance(mut s.finder, true)
         .Previous => advance(mut s.finder, false)
@@ -482,6 +485,7 @@ priv fn draw(s: State, mut v: ui.View<Msg>) {
         draw_tree(s, mut v)
         if s.editing { editor_view(s,mut v) }
         else if s.codes.open && s.tree.admin { code_browser(s,mut v) }
+        else if s.timeline.open { timeline_view(s,mut v) }
         else if s.atlas.open { map_view(s,mut v) }
         else if s.finder.open { command_bar(s, mut v) }
         else if !(s.lists.page is .Closed) { list_manager(s,mut v) }
@@ -494,12 +498,16 @@ priv fn draw(s: State, mut v: ui.View<Msg>) {
 
 priv fn canvas_size(s: State, width: f32, height: f32) -> ui.Size {
     let w = width - (if s.panel { 300.0 } else { 0.0 })
-    let h = height - 56.0 - 48.0 - 36.0
+    let h = height - 56.0 - 48.0*control_rows(width).to_f32() - 36.0
     ui.Size { w: if w < 120.0 { 120.0 } else { w }, h: if h < 100.0 { 100.0 } else { h } }
 }
 
 // Group labels give way first when the window narrows.
-priv fn roomy(width: f32) -> bool { width >= 1160.0 }
+priv fn roomy(width: f32) -> bool { width >= 1220.0 }
+
+priv fn control_rows(width: f32) -> u64 {
+    if width >= 1000.0 { 1 } else if width >= 610.0 { 2 } else if width >= 450.0 { 3 } else { 4 }
+}
 
 priv fn view_controls(s: State, cam: Camera, mut v: ui.View<Msg>, muted: ui.StyleId) {
     let active = selected_style(mut v)
@@ -509,35 +517,47 @@ priv fn view_controls(s: State, cam: Camera, mut v: ui.View<Msg>, muted: ui.Styl
     let controls = ui.Box { w: .Hug, gap: 2.0, align: .Center, pad: ui.Insets.all(3.0), style: group }
     let list_width: f32 = if !s.graph.listed { 36.0 } else if v.width() >= 1220.0 { 150.0 } else if v.width() >= 1100.0 { 100.0 } else { 36.0 }
     let label = if !s.graph.listed || list_width < 100.0 { "List  ⌄" } else { "${s.local.list_name}  ⌄" }
-    v.row("controls",ui.Box { h: .Fixed(48.0), gap: 7.0, align: .Center, pad: ui.Insets { left: 8.0, right: 8.0 } }) { mut v =>
-        v.row("views",controls) { mut v =>
-            if labels { v.text("label"," View ",muted) }
-            v.button_box("treeView","Tree",.Fixed(48.0),.Fixed(30.0),if s.fan.is_empty() { active } else { idle },.ViewMode(false))
-            v.button_box("fanView","Fan",.Fixed(44.0),.Fixed(30.0),if !s.fan.is_empty() { active } else { idle },.ViewMode(true))
-            v.button_box("mapView","Map",.Fixed(46.0),.Fixed(30.0),idle,.ShowMap)
-        }
-        v.row("filters",controls) { mut v =>
-            if labels { v.text("label"," Filter ",muted) }
-            v.button_box("allView","All",.Fixed(38.0),.Fixed(30.0),if !filtered(s) { active } else { idle },.ClearFilter)
-            v.button_box("bloodlineView","Bloodline",.Fixed(84.0),.Fixed(30.0),if s.graph.bloodline { active } else { idle },.Bloodline)
-            v.button_box("listView",label,.Fixed(list_width+34.0),.Fixed(30.0),if s.graph.listed { active } else { idle },.Lists { page: .Choose, index: 0 })
-        }
-        if !s.editing {
-            v.row("traces",controls) { mut v =>
-                if labels { v.text("label"," Trace ",muted) }
-                line_controls(s,mut v)
+    let rows = control_rows(v.width())
+    for row in 0..rows {
+        v.row(if row == 0 { "controls" } else { "controls$row" },ui.Box { h: .Fixed(48.0), gap: 7.0, align: .Center, pad: ui.Insets { left: 8.0, right: 8.0 } }) { mut v =>
+            if row == 0 {
+                v.row("views",controls) { mut v =>
+                    if labels { v.text("label"," View ",muted) }
+                    v.button_box("treeView","Tree",.Fixed(48.0),.Fixed(30.0),if s.fan.is_empty() { active } else { idle },.ViewMode(false))
+                    v.button_box("fanView","Fan",.Fixed(44.0),.Fixed(30.0),if !s.fan.is_empty() { active } else { idle },.ViewMode(true))
+                    v.button_box("mapView","Map",.Fixed(46.0),.Fixed(30.0),idle,.ShowMap)
+                    v.button_box("mediaView","Media",.Fixed(58.0),.Fixed(30.0),idle,.ShowTimeline)
+                }
             }
-        }
-        v.space()
-        v.row("zoom",controls) { mut v =>
-            v.button_box("out", "−", .Fixed(30.0), .Fixed(30.0), idle, .Zoom(zoom(cam, 0.8, 0.0, 0.0)))
-            v.text_box("scale", "${(cam.scale * 100.0).to_u64()}%", .Fixed(42.0), .Hug, v.style(ui.Style { text_align: .Some(.Center), color: .Some(ui.Color.from_rgb(0xabc5ba,1.0)) }))
-            v.button_box("in", "+", .Fixed(30.0), .Fixed(30.0), idle, .Zoom(zoom(cam, 1.25, 0.0, 0.0)))
-            v.button_box("fit", "Fit", .Fixed(38.0), .Fixed(30.0), idle, .Fit)
-            v.button_box("center", "Center", .Fixed(62.0), .Fixed(30.0), idle, .Center)
-            if s.fan.is_empty() {
-                v.button_box("rotate", "Rotate", .Fixed(60.0), .Fixed(30.0), idle, .Rotate)
-                v.button_box("reset", "Reset", .Fixed(54.0), .Fixed(30.0), idle, .Reset)
+            if row == (if rows == 4 { 1 } else { 0 }) {
+                v.row("filters",controls) { mut v =>
+                    if labels { v.text("label"," Filter ",muted) }
+                    v.button_box("allView","All",.Fixed(38.0),.Fixed(30.0),if !filtered(s) { active } else { idle },.ClearFilter)
+                    v.button_box("bloodlineView","Bloodline",.Fixed(84.0),.Fixed(30.0),if s.graph.bloodline { active } else { idle },.Bloodline)
+                    v.button_box("listView",label,.Fixed(list_width+34.0),.Fixed(30.0),if s.graph.listed { active } else { idle },.Lists { page: .Choose, index: 0 })
+                }
+            }
+            if row == (if rows == 4 { 2 } else if rows == 1 { 0 } else { 1 }) {
+                if !s.editing {
+                    v.row("traces",controls) { mut v =>
+                        if labels { v.text("label"," Trace ",muted) }
+                        line_controls(s,mut v)
+                    }
+                }
+            }
+            if row == rows-1 {
+                v.space()
+                v.row("zoom",controls) { mut v =>
+                    v.button_box("out", "−", .Fixed(30.0), .Fixed(30.0), idle, .Zoom(zoom(cam, 0.8, 0.0, 0.0)))
+                    v.text_box("scale", "${(cam.scale * 100.0).to_u64()}%", .Fixed(42.0), .Hug, v.style(ui.Style { text_align: .Some(.Center), color: .Some(ui.Color.from_rgb(0xabc5ba,1.0)) }))
+                    v.button_box("in", "+", .Fixed(30.0), .Fixed(30.0), idle, .Zoom(zoom(cam, 1.25, 0.0, 0.0)))
+                    v.button_box("fit", "Fit", .Fixed(38.0), .Fixed(30.0), idle, .Fit)
+                    v.button_box("center", "Center", .Fixed(62.0), .Fixed(30.0), idle, .Center)
+                    if s.fan.is_empty() {
+                        v.button_box("rotate", "Rotate", .Fixed(60.0), .Fixed(30.0), idle, .Rotate)
+                        v.button_box("reset", "Reset", .Fixed(54.0), .Fixed(30.0), idle, .Reset)
+                    }
+                }
             }
         }
     }

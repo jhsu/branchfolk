@@ -24,7 +24,7 @@ priv fn asset(name: str) -> http.Response needs { std.sys.Fs } fails { std.sys.I
     // Names are restricted to the static route list above.
     let path = if name == "favicon.ico" { "branding/favicon.ico" } else if name.starts_with("branding/") { name.clone() } else { "apps/web/$name" }
     let data = std.sys.Fs.read(path)?
-    http.Response.bytes(200, move data).with_content_type(mime).with_header("Content-Security-Policy", "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' blob:; media-src 'self' blob:; object-src 'none'; frame-ancestors 'none'")
+    http.Response.bytes(200, move data).with_content_type(mime).with_header("Content-Security-Policy", "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' blob:; media-src 'self' blob:; object-src 'none'; frame-src 'self' blob:; connect-src 'self' blob:; frame-ancestors 'none'")
 }
 
 @derive(std.Json)

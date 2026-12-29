@@ -99,7 +99,13 @@ priv fn refresh_photos(mut s: State, folder: str, mut sh: ui.Window, width: f32,
     s.gallery.width = width
     s.gallery.height = height
     let wanted: Vec<PhotoKey> = []
-    if s.panel && !s.directory { collect_photos(s, s.focus, true, mut wanted) }
+    if s.timeline.open {
+        for item in s.timeline.items {
+            if wanted.len() >= 64 { break }
+            let k = item.key
+            if s.tree.objects[k.object].files[k.file].mime.starts_with("image/") { wanted.push(k) }
+        }
+    } else if s.panel && !s.directory { collect_photos(s, s.focus, true, mut wanted) }
     let size = canvas_size(s, width, height)
     let cam = s.camera ?? fitted(s.graph, size)
     if s.fan.is_empty() && cam.scale >= 0.30 {

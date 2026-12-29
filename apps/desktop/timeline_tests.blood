@@ -1,0 +1,44 @@
+namespace desktop
+
+test "media timeline orders event, title and birth years and deduplicates family media" {
+    let s = initial(shared.parse("0 HEAD\n1 GEDC\n2 VERS 7.0\n0 @i@ INDI\n1 BIRT\n2 DATE 1930\n1 OBJE @a@\n1 DEAT\n2 DATE 2001\n2 OBJE @b@\n0 @j@ INDI\n1 OBJE @b@\n1 OBJE @c@\n0 @a@ OBJE\n1 FILE photo.jpg\n1 FILE trip-1970.wav\n0 @b@ OBJE\n1 FILE memorial-2002.pdf\n0 @c@ OBJE\n1 FILE note.txt\n0 TRLR"))
+    let timeline = media_timeline(s)
+    assert timeline.items.len() == 4
+    assert timeline.items[0].year == 1930
+    assert timeline.items[1].year == 1970
+    assert timeline.items[2].year == 2001
+    assert timeline.items[2].people.len() == 2
+    assert timeline.items[3].year == std.u64.MAX
+    assert media_year("scan-123456.jpg") == std.u64.MAX
+}
+
+priv fn preview_dispatch(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+    if msg is .OpenMedia { object, file } { s.media_notice = "preview $object-$file" }
+    else { update(mut s, move msg, mut cmds) }
+    cmds
+}
+
+test "media control opens a scrollable timeline and clicking a file requests its preview" {
+    for width in [1220.0f32,580.0,390.0] {
+        let s = initial(shared.parse("0 HEAD\n1 GEDC\n2 VERS 7.0\n0 @i@ INDI\n1 NAME Alice\n1 OBJE @m@\n0 @m@ OBJE\n1 FILE note.txt\n1 FILE voice.wav\n0 TRLR"))
+        let sh = ui.Window.headless(.Dark)
+        let w = ui.Scene.open<Msg>(128,width,640.0)
+        w.prefer(.Instant)
+        let _ = w.step_with(s,mut sh,ui.OutlineText {},draw)
+        let root = ui.key("window")
+        let .Some(button) = w.rect_of(root.child("root").child("controls").child("views").child("mediaView")) else { assert false; return }
+        let .Some(views) = w.rect_of(root.child("root").child("controls").child("views")) else { assert false; return }
+        assert button.x + button.w <= views.x + views.w
+        w.input_with(mut s,.Down { x: button.x+8.0,y: button.y+8.0 },draw,preview_dispatch)
+        w.input_with(mut s,.Up { x: button.x+8.0,y: button.y+8.0 },draw,preview_dispatch)
+        assert s.timeline.open
+        let _ = w.step_with(s,mut sh,ui.OutlineText {},draw)
+        let .Some(row) = w.rect_of(root.child("timeline").child("files").child("file0-1")) else { assert false; return }
+        assert row.w > 0.0 && row.x + row.w <= width
+        w.input_with(mut s,.Down { x: row.x+24.0,y: row.y+18.0 },draw,preview_dispatch)
+        w.input_with(mut s,.Up { x: row.x+24.0,y: row.y+18.0 },draw,preview_dispatch)
+        assert s.media_notice == "preview 0-1"
+        w.input_with(mut s,.Key { key: .Escape },draw,preview_dispatch)
+        assert !s.timeline.open
+    }
+}

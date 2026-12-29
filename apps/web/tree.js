@@ -3,7 +3,7 @@ import {PeopleLists} from "./lists.js"
 import {openEditor,editorOpen} from "./editor.js"
 import {shared} from "./person-form.js"
 import {signIn, configureAccount, chooseTree, request} from "./account.js"
-import { fillPortrait, mediaPanel, setMedia, linkFolder } from "./media.js"
+import { fillPortrait, mediaPanel, openTimeline, setMedia, linkFolder } from "./media.js"
 import {openMap,coordinates} from "./map.js"
 import { codeHit, findPeople, matchingPlace } from "./find.js"
 import { bloodline, familyFan, directLine, layout, listLayout, bounds, route, W, H } from "./layout.js"
@@ -847,8 +847,15 @@ function switchView(useFan,filter=filterMode) {
   updateLineControls()
 }
 $("treeView").onclick=()=>switchView(false)
+function visiblePeople() {
+  return filterMode==="list"?members:filterMode==="bloodline"?bloodline(people,current).nodes:null
+}
+function showTimeline() {
+  openTimeline($("mediaTimeline"),people,visiblePeople(),()=>$("folder").click())
+}
+$("mediaView").onclick=showTimeline
 $("mapView").onclick=()=>{
-  const visible=filterMode==="list"?members:filterMode==="bloodline"?bloodline(people,current).nodes:null
+  const visible=visiblePeople()
   openMap($("residences"),people,id=>focusPerson(id),id=>!visible || visible.has(id))
 }
 $("fanView").onclick=()=>switchView(true)
@@ -1054,7 +1061,7 @@ $("fullscreen").onclick = () => {
   setDetails(document.body.classList.contains("wide"))
 }
 document.addEventListener("keydown", e => {
-  if (e.key === "Escape" && !$("codesDialog").open && !listMenu.matches(":popover-open") && !listDialog.open && !editorOpen() && !$("accountDialog").open && !document.querySelector(".photo-view[open]") && !command.open && !command.contains(e.target)) setDetails(false)
+  if (e.key === "Escape" && !$("mediaTimeline").open && !$("codesDialog").open && !listMenu.matches(":popover-open") && !listDialog.open && !editorOpen() && !$("accountDialog").open && !document.querySelector(".photo-view[open]") && !command.open && !command.contains(e.target)) setDetails(false)
 })
 let lastWidth = canvas.clientWidth, lastHeight = canvas.clientHeight
 function resizeCanvas() {
@@ -1261,7 +1268,7 @@ command.addEventListener("click", e => {
   }
 })
 document.addEventListener("keydown", e => {
-  if ($("fanSlot").open || $("residences").open || $("codesDialog").open || listDialog.open || $("accountDialog").open || editorOpen() || e.isComposing || document.querySelector(".photo-view[open]")) return
+  if ($("mediaTimeline").open || $("fanSlot").open || $("residences").open || $("codesDialog").open || listDialog.open || $("accountDialog").open || editorOpen() || e.isComposing || document.querySelector(".photo-view[open]")) return
   if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && e.key.toLowerCase() === "k") {
     e.preventDefault()
     if (!e.repeat) openCommand()
@@ -1336,7 +1343,8 @@ $("folder").onchange = e => {
     linkFolder(e.target.files)
     for (const card of cards.values()) card.remove()
     cards.clear()
-    showProfile("Media")
+    if ($("mediaTimeline").open) showTimeline()
+    if (profile.childElementCount) showProfile(section)
     schedule()
   }
   e.target.value = ""
