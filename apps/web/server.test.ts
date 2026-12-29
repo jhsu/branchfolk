@@ -242,6 +242,19 @@ test("publishing requires the approved account, deduplicates originals and suppo
     const edited=await pull({edits:[patch]})
     expect(edited.tree.people.at(-1).events[0].value).toBe("Principal")
     expect((await pull({edits:[patch]})).revision).toBe(edited.revision)
+    // Compare without submitting drafts, then retry against exactly the reviewed profile.
+    const submit=(base:object,details:object)=>fetch(f.origin+"/api/sync/tree",{
+      method:"POST",headers:{...headers,"Content-Type":"application/json"},
+      body:JSON.stringify({account,id,edits:[{id:addedPerson.id,base,details}]})
+    })
+    expect((await submit(extra,{...extra,name:"My edit"})).status).toBe(409)
+    const reviewed=(await pull({})).tree.people.at(-1)
+    const current={...patch.details,events:reviewed.events}
+    const merged={...current,name:"My edit"}
+    const result=await submit(current,merged)
+    expect(result.status).toBe(200)
+    expect((await result.json()).tree.people.at(-1)).toMatchObject({name:"My edit",events:[{value:"Principal"}]})
+    expect((await submit(current,current)).status).toBe(409)
     expect((await client(`trees/${id}`)).data.tree.people.at(-1).fields[0].value).toBe("From desktop")
     const links=[{anchor:addedPerson.id,other:created.tree.people.at(-1).id,kind:"child"}]
     const linked=await pull({links})

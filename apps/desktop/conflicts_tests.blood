@@ -1,0 +1,91 @@
+namespace desktop
+
+test "review compares both profiles and merges independent fields with an explicit choice" {
+    provide { std.sys.Host, database.Native, Device } {
+        let s = initial(sample())
+        let p = s.tree.people[0].clone()
+        p.editable = true
+        let base = shared.details(p)
+        let local = base.clone()
+        local.name = "Mac name"
+        local.events.push(shared.LifeEvent { tag:"RESI",label:"Residence",place:"Portland, Oregon" })
+        p.name = "Server name"
+        p.birthplace = "Boston"
+        let snapshot = shared.Replica { id:"tree",revision:1,role:"owner",tree:shared.Tree { people:[p.clone()],bundled:true } }
+        let row = Choice { remote:shared.Remote { id:"tree",role:"owner",title:"Family",count:1 } }
+        s.picker = Picker { choices:[row],online:true,open:true }
+        let input = shared.Pull { account:"owner",id:"tree",edits:[shared.Patch { id:p.id.clone(),base:base,details:local }] }
+        load_conflicts(mut s.picker,input,snapshot)
+        assert s.picker.conflicts.len() == 1
+        assert s.picker.conflicts[0].rows.len() == 3
+        assert !resolve_edits(mut input,s.picker.conflicts)
+        let w = ui.Scene.open<Msg>(256,1220.0,820.0)
+        let sh = ui.Window.headless(.Dark)
+        let _ = w.step_with(s,mut sh,ui.OutlineText {},draw)
+        let button = ui.key("window").child("picker").child("content").child("actions").child("resolve")
+        assert w.rect_of(button).is_none()
+        let cmds = ui.Cmds.new<Msg>()
+        review_action(mut s,.Choose { person:0,field:.Some(0),mine:true },mut cmds)?
+        w.invalidate()
+        let _ = w.step_with(s,mut sh,ui.OutlineText {},draw)
+        assert w.rect_of(button).is_some()
+        assert resolve_edits(mut input,s.picker.conflicts)
+        assert shared.matches_details(p,input.edits[0].base)
+        assert input.edits[0].details.name == "Mac name"
+        assert input.edits[0].details.birthplace == "Boston"
+        assert input.edits[0].details.events[input.edits[0].details.events.len()-1].place == "Portland, Oregon"
+        p.name = "Changed during review"
+        assert !shared.matches_details(p,input.edits[0].base)
+        review_action(mut s,.Cancel,mut cmds)?
+        assert s.picker.conflicts.is_empty() && cmds.is_empty()
+    }
+}
+
+test "review preserves drafts until acknowledged and detects concurrent saves" {
+    provide { std.sys.Host, database.Native, Device } {
+        let temp = std.r#test.TempDir.with_prefix("family-review")?
+        defer temp.close_quiet()
+        let s = new_local(temp.path(),"Tree","Ava")?
+        s.connection.user = "owner"
+        let replica = shared.Replica { id:"remote",role:"owner",revision:1,tree:s.tree.clone() }
+        replica.tree.bundled = true
+        let row = Choice { remote:shared.Remote { id:"remote",role:"owner",title:"Tree",count:1 } }
+        database.begin(temp.path())?
+        {
+            defer database.Native.close()
+            apply_pull(mut row,replica,profile_key(s))?
+        }
+        let other = open_copy(s,row.key)?
+        other.draft = shared.details(other.tree.people[0])
+        other.draft.name = "My edit"
+        assert save_local(mut other)?.is_empty()
+        replica.tree.people[0].name = "Online"
+        let cmds = ui.Cmds.new<Msg>()
+        database.begin(temp.path())?
+        {
+            defer database.Native.close()
+            let input = prepare_pull(mut row,"owner")?
+            s.picker = Picker { open:true,online:true,choices:[row.clone()] }
+            load_conflicts(mut s.picker,input,replica)
+        }
+        other.draft.name = "Newer edit"
+        assert save_local(mut other)?.is_empty()
+        review_action(mut s,.Choose { person:0,field:.None,mine:false },mut cmds)?
+        review_action(mut s,.Sync,mut cmds)?
+        assert s.picker.message.contains("Mac copy changed") && cmds.is_empty()
+        assert open_copy(s,row.key)?.local.pending == 1
+        database.begin(temp.path())?
+        {
+            defer database.Native.close()
+            let pull = prepare_pull(mut row,"owner")?
+            load_conflicts(mut s.picker,pull,replica)
+            review_action(mut s,.Choose { person:0,field:.None,mine:false },mut cmds)?
+            assert resolve_edits(mut pull,s.picker.conflicts)
+            assert pull.edits[0].details.name == "Online"
+            assert shared.matches_details(replica.tree.people[0],pull.edits[0].base)
+            apply_pull(mut row,replica,profile_key(s))?
+        }
+        let saved = open_copy(s,row.key)?
+        assert saved.local.pending == 0 && saved.tree.people[0].name == "Online"
+    }
+}

@@ -107,6 +107,8 @@ priv fn launch(move state: State) -> u8 needs { ui.WindowHost, std.sys.Fs, std.s
                 library_action(mut s,action.clone(),mut cmds) catch {
                     std.sys.IoError { .. } => s.picker.message = "Could not complete this action. Check file access and local storage."
                 }
+            } else if msg is .Review(action) {
+                review_action(mut s,action,mut cmds) catch { std.sys.IoError { .. } => sync_failure(mut s) }
             } else if msg is .Pick { action, index } {
                 pick(mut s,action,index,mut cmds) catch { std.sys.IoError { .. } => sync_failure(mut s) }
             } else if msg is .OpenMap { url } {

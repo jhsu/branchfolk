@@ -15,6 +15,7 @@ priv fn replace_tree(mut s: State, move fresh: State) {
 }
 
 priv fn transfer_error(mut s: State, code: i32) {
+    s.picker.comparing = false
     if s.auto_sync.active.is_some() { auto_error(mut s,code); return }
     s.picker.busy = false
     s.picker.open = true
@@ -141,6 +142,13 @@ priv fn finish_transfer(mut s: State, mut cmds: ui.Cmds<Msg>) needs { Device, da
         s.picker.staged = .None
         if s.auto_sync.active.is_some() { auto_error(mut s,status); return }
         if !s.picker.open { s.media_notice = "Attachment unavailable. Check access and connection."; return }
+        if status == -409 && s.picker.action == 1 && !s.picker.comparing && s.picker.index < s.picker.choices.len() {
+            let i = s.picker.index
+            let _ = s.auto_sync.conflicts.insert(s.picker.choices[i].remote.id.clone())
+            if s.picker.choices[i].saved { let _ = s.auto_sync.paused.insert(s.picker.choices[i].key.clone()) }
+            compare_profiles(mut s,mut cmds)
+            return
+        }
         transfer_error(mut s,status)
         return
     }
@@ -186,6 +194,14 @@ priv fn finish_transfer(mut s: State, mut cmds: ui.Cmds<Msg>) needs { Device, da
     let choice = if s.auto_sync.active is .Some(row) { row.clone() } else { s.picker.choices[s.picker.index].clone() }
     let first = s.picker.staged.is_none()
     let replica = receive_replica(mut s.picker,text,choice)?
+    if s.picker.comparing {
+        s.picker.comparing = false
+        database.begin(s.local.root)?
+        defer database.Native.close()
+        let input = prepare_pull(mut s.picker.choices[s.picker.index],s.connection.user)?
+        load_conflicts(mut s.picker,input,replica)
+        return
+    }
     if choice.media {
         if first && choice.saved {
             database.begin(s.local.root)?
@@ -214,6 +230,7 @@ priv fn finish_transfer(mut s: State, mut cmds: ui.Cmds<Msg>) needs { Device, da
         apply_pull(mut s.picker.choices[i],replica,profile)?
     }
     let _ = s.auto_sync.paused.remove(s.picker.choices[i].key)
+    let _ = s.auto_sync.conflicts.remove(choice.remote.id)
     if s.auto_sync.paused.is_empty() { s.auto_sync.notice = "" }
     if !choice.uploading.is_empty() {
         let scope = if choice.link { choice.local.clone() } else { choice.key.clone() }

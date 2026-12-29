@@ -7,6 +7,7 @@ priv struct AutoSync {
     cursor: str = ""
     active: Option<Choice> = .None
     paused: Set<str> = Set.new()
+    conflicts: Set<str> = Set.new()
     notice: str = ""
 }
 
@@ -39,6 +40,7 @@ priv fn auto_error(mut s: State, code: i32) {
     let permanent = code == -409 || code == -403 || code == -410 || code == -422 || code == -413 || code == -401 || code == -2
     if permanent && s.auto_sync.active is .Some(row) {
         let _ = s.auto_sync.paused.insert(row.key.clone())
+        if code == -409 { let _ = s.auto_sync.conflicts.insert(row.remote.id.clone()) }
     }
     s.auto_sync.active = .None
     s.auto_sync.notice = match code {

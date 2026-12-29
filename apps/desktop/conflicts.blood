@@ -1,0 +1,261 @@
+namespace desktop
+
+@derive(Copy)
+priv enum ReviewAction {
+    Open { index: u64 }
+    Choose { person: u64, field: Option<u64>, mine: bool }
+    Cancel
+    Sync
+}
+
+@derive(Copy)
+priv enum ProfileGroup {
+    Name
+    Sex
+    Birth
+    Birthplace
+    BirthDetails
+    Death
+    Names
+    Events
+    Fields
+}
+
+priv fn group_label(group: ProfileGroup) -> str {
+    match group {
+        .Name => "Display name"
+        .Sex => "Sex"
+        .Birth => "Birth date"
+        .Birthplace => "Birthplace"
+        .BirthDetails => "Birth details"
+        .Death => "Death"
+        .Names => "Recorded names"
+        .Events => "Timeline"
+        .Fields => "Notes, sources and other details"
+    }
+}
+
+priv struct Difference {
+    group: ProfileGroup
+    mine: str
+    server: str
+    selected: Option<bool>
+}
+
+priv struct ProfileConflict {
+    edit: u64
+    id: str
+    local: shared.Details
+    remote: shared.Details
+    rows: Vec<Difference> = []
+}
+
+priv fn show_attributes(fields: Vec<shared.Attribute>) -> str {
+    let lines: Vec<str> = []
+    for f in fields {
+        let reference = if f.reference.is_empty() { "" } else { " (${f.reference})" }
+        lines.push("${f.label}: ${f.value}$reference")
+    }
+    std.text.join(lines,"\n")
+}
+
+priv fn show_group(d: shared.Details,group: ProfileGroup) -> str {
+    let lines: Vec<str> = []
+    match group {
+        .Name => return d.name.clone()
+        .Sex => return d.sex.clone()
+        .Birth => return d.birth.clone()
+        .Birthplace => return d.birthplace.clone()
+        .BirthDetails => return show_attributes(d.birth_fields)
+        .Death => {
+            lines.push(if d.deceased { "Deceased" } else { "No death recorded" })
+            lines.push(d.death.clone())
+            lines.push(d.deathplace.clone())
+            lines.push(show_attributes(d.death_fields))
+        }
+        .Names => for n in d.names {
+            lines.push(n.text.clone())
+            lines.push(show_attributes(n.parts))
+        }
+        .Events => for e in d.events {
+            lines.push("${e.label} (${e.tag})  ${e.date}  ${e.place}  ${e.value}")
+            lines.push(show_attributes(e.fields))
+        }
+        .Fields => return show_attributes(d.fields)
+    }
+    std.text.join(lines.filter { line => !line.is_empty() },"\n")
+}
+
+// Keep ordered collections intact: positions are not stable event or name IDs.
+priv fn copy_group(mut d: shared.Details,src: shared.Details,group: ProfileGroup) {
+    match group {
+        .Name => d.name = src.name.clone()
+        .Sex => d.sex = src.sex.clone()
+        .Birth => d.birth = src.birth.clone()
+        .Birthplace => d.birthplace = src.birthplace.clone()
+        .BirthDetails => d.birth_fields = src.birth_fields.clone()
+        .Death => {
+            d.deceased = src.deceased
+            d.death = src.death.clone()
+            d.deathplace = src.deathplace.clone()
+            d.death_fields = src.death_fields.clone()
+        }
+        .Names => d.names = src.names.clone()
+        .Events => d.events = src.events.clone()
+        .Fields => d.fields = src.fields.clone()
+    }
+}
+
+priv fn group_value(d: shared.Details,group: ProfileGroup) -> str {
+    let value = shared.Details { name:"",birth:"",birthplace:"",death:"",deathplace:"",deceased:false }
+    copy_group(mut value,d,group)
+    std.json.encode(value)
+}
+
+priv fn differences(base: shared.Details,local: shared.Details,remote: shared.Details) -> Vec<Difference> {
+    let result: Vec<Difference> = []
+    let groups: Vec<ProfileGroup> = [.Name,.Birth,.Birthplace,.Death]
+    if local.extended {
+        let extra: Vec<ProfileGroup> = [.Sex,.Names,.BirthDetails,.Events,.Fields]
+        for group in extra { groups.push(group) }
+    }
+    for group in groups {
+        let left = group_value(local,group)
+        let right = group_value(remote,group)
+        if left == right { continue }
+        let before = group_value(base,group)
+        let selected: Option<bool> = if left == before { .Some(false) } else if right == before { .Some(true) } else { .None }
+        result.push(Difference { group:group,mine:show_group(local,group),server:show_group(remote,group),selected:selected })
+    }
+    result
+}
+
+priv fn load_conflicts(mut picker: Picker,input: shared.Pull,replica: shared.Replica) {
+    picker.conflicts.clear()
+    if input.id != replica.id { picker.message = "Tree changed. Refresh Trees."; return }
+    let positions: Map<str,u64> = Map.new()
+    for i in 0..replica.tree.people.len() { positions.insert(replica.tree.people[i].id.clone(),i) }
+    for i in 0..input.edits.len() {
+        let patch = input.edits[i]
+        let .Some(j) = positions.lookup(patch.id) else { continue }
+        let p = replica.tree.people[j]
+        if !p.editable || shared.matches_details(p,patch.base) || shared.matches_details(p,patch.details) { continue }
+        let remote = if patch.details.extended { shared.details(p) } else { shared.core_details(p) }
+        let rows = differences(patch.base,patch.details,remote)
+        picker.conflicts.push(ProfileConflict { edit:i,id:patch.id.clone(),local:patch.details.clone(),remote:move remote,rows:move rows })
+    }
+    picker.message = if picker.conflicts.is_empty() { "No editable profile conflicts found. Check access and relationships, then retry sync." } else { "" }
+}
+
+// Rebase only reviewed patches. Even Keep server sends the reviewed version
+// as a precondition so a later edit triggers another comparison.
+priv fn resolve_edits(mut input: shared.Pull,conflicts: Vec<ProfileConflict>) -> bool {
+    for c in conflicts {
+        if c.edit >= input.edits.len() || input.edits[c.edit].id != c.id ||
+            std.json.encode(input.edits[c.edit].details) != std.json.encode(c.local) { return false }
+        let merged = c.remote.clone()
+        for row in c.rows {
+            let .Some(mine) = row.selected else { return false }
+            if mine { copy_group(mut merged,c.local,row.group) }
+        }
+        input.edits[c.edit].base = c.remote.clone()
+        input.edits[c.edit].details = move merged
+    }
+    true
+}
+
+priv fn compare_profiles(mut s: State,mut cmds: ui.Cmds<Msg>) needs { Device } {
+    let id = s.picker.choices[s.picker.index].remote.id.clone()
+    let read = shared.Pull { account:s.connection.user.clone(),id:move id }
+    s.picker.conflicts.clear()
+    s.picker.comparing = true
+    send_transfer(mut s,1,"",std.json.encode(read),mut cmds)
+    if s.picker.busy { s.picker.message = "Comparing profiles with the server…" }
+}
+
+priv fn review_action(mut s: State,action: ReviewAction,mut cmds: ui.Cmds<Msg>) needs { Device,database.Native,std.sys.Fs } fails { std.sys.IoError } {
+    if !s.picker.open || s.picker.busy || !s.picker.online { return }
+    if action is .Open(index) {
+        if index >= s.picker.choices.len() { return }
+        s.picker.index = index
+        s.picker.completed = 0
+        for i in 0..s.picker.choices.len() { s.picker.choices[i].selected = i == index }
+        compare_profiles(mut s,mut cmds)
+        return
+    }
+    if s.picker.conflicts.is_empty() { return }
+    if action is .Cancel {
+        s.picker.conflicts.clear()
+        s.picker.message = "Review canceled. Your local edits are still pending."
+        return
+    }
+    if action is .Choose { person,field,mine } {
+        if person >= s.picker.conflicts.len() { return }
+        for i in 0..s.picker.conflicts[person].rows.len() {
+            if field.is_none() || field == .Some(i) { s.picker.conflicts[person].rows[i].selected = .Some(mine) }
+        }
+        return
+    }
+    if action is .Sync {
+        let i = s.picker.index
+        let row = s.picker.choices[i].clone()
+        database.begin(s.local.root)?
+        defer database.Native.close()
+        let input = prepare_pull(mut row,s.connection.user)?
+        if row.generation != s.picker.choices[i].generation || row.revision != s.picker.choices[i].revision {
+            s.picker.conflicts.clear()
+            s.picker.message = "The Mac copy changed. Resolve conflicts again to review the latest edits."
+            return
+        }
+        if !resolve_edits(mut input,s.picker.conflicts) { s.picker.message = "Choose a version for every difference."; return }
+        send_transfer(mut s,1,row.remote.title,std.json.encode(input),mut cmds)
+        if s.picker.busy { s.picker.conflicts.clear() }
+    }
+}
+
+priv fn conflict_view(pick: Picker,mut v: ui.View<Msg>,heading: ui.StyleId,accent: ui.StyleId,muted: ui.StyleId,card: ui.StyleId,primary: ui.StyleId,regular: ui.StyleId) {
+    v.text("title","Resolve conflicts",heading)
+    let count = if pick.conflicts.len() == 1 { "1 profile" } else { "${pick.conflicts.len()} profiles" }
+    v.text("tree","${pick.choices[pick.index].remote.title}   ·   $count",accent)
+    v.text_box("guide","Choose a side for each difference to merge changes. Edits made on only one side are preselected. Each timeline is kept as a whole.",.Fill,.Hug,muted)
+    let remaining: u64 = 0
+    for c in pick.conflicts { for r in c.rows { if r.selected.is_none() { remaining += 1 } } }
+    v.scroll("review",ui.Box { h:.Fill,gap:16.0 }) { mut v =>
+        for i in 0..pick.conflicts.len() {
+            let c = pick.conflicts[i]
+            v.col("person$i",ui.Box { gap:14.0,pad:ui.Insets.all(16.0),style:card }) { mut v =>
+                v.row("profile",ui.Box { gap:10.0,align:.Center }) { mut v =>
+                    v.text_box("name","${c.local.name}   ·   ${c.id}",.Fill,.Hug,accent)
+                    press(mut v,"local","Keep mine",.Review(.Choose { person:i,field:.None,mine:true }))
+                    press(mut v,"remote","Keep server",.Review(.Choose { person:i,field:.None,mine:false }))
+                }
+                for j in 0..c.rows.len() {
+                    let r = c.rows[j]
+                    v.col("field$j",ui.Box { gap:8.0 }) { mut v =>
+                        let title = group_label(r.group)
+                        v.text("label",if r.selected.is_none() { "$title   ·   Choose one" } else { title.clone() },muted)
+                        v.row("sides",ui.Box { gap:14.0 }) { mut v =>
+                            for mine in [true,false] {
+                                let label = if mine { "This Mac" } else { "Server" }
+                                let selected = r.selected == .Some(mine)
+                                let value = if mine { r.mine.clone() } else { r.server.clone() }
+                                v.col(label,ui.Box { w:.Fill,gap:8.0 }) { mut v =>
+                                    v.button_box("choose",if selected { "✓  $label" } else { label.clone() },.Fill,.Fixed(32.0),if selected { primary } else { regular },.Review(.Choose { person:i,field:.Some(j),mine:mine }))
+                                    v.text_box("value",if value.is_empty() { "— Empty —" } else { value.clone() },.Fill,.Hug,ui.StyleId.none())
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    if !pick.message.is_empty() { v.text("message",pick.message,accent) }
+    v.row("actions",ui.Box { gap:12.0,align:.Center }) { mut v =>
+        press(mut v,"cancel","Back to Trees",.Review(.Cancel))
+        v.space()
+        if remaining == 0 { v.button_box("resolve","Resolve & sync",.Fixed(168.0),.Fixed(36.0),primary,.Review(.Sync)) }
+        else { v.text("pending","$remaining left to choose",accent) }
+    }
+    v.key(.Escape,ui.Mods {},.Review(.Cancel))
+}

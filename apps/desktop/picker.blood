@@ -1,6 +1,7 @@
 namespace desktop
 
 priv fn sync_failure(mut s: State) {
+    s.picker.comparing = false
     s.picker.staged = .None
     if s.auto_sync.active.is_some() { auto_error(mut s,-1); return }
     s.picker.busy = false
@@ -69,12 +70,16 @@ priv fn picker_view(s: State, mut v: ui.View<Msg>) {
             v.row("brand",ui.Box { align: .Center, gap: 8.0 }) { mut v =>
                 v.text("logo","BRANCHFOLK    /    TREES",accent)
                 v.space()
-                if s.tree.people.is_empty() && !pick.creating && pick.deleting.is_empty() && !pick.busy {
+                if s.tree.people.is_empty() && !pick.creating && pick.deleting.is_empty() && !pick.busy && pick.conflicts.is_empty() {
                     connection_bar(s.connection,false,mut v,muted)
                 } else if !s.connection.account.is_empty() {
                     connection_icon(s.connection,pick.busy,mut v)
                     v.text("who","Linked: ${s.connection.account}",muted)
                 }
+            }
+            if !pick.conflicts.is_empty() {
+                conflict_view(pick,mut v,heading,accent,muted,card,primary,regular)
+                return
             }
             if pick.creating {
                 v.text("title","New Tree",heading)
@@ -164,6 +169,13 @@ priv fn picker_view(s: State, mut v: ui.View<Msg>) {
                                     v.text("match","Same import on this Mac",accent)
                                     press(mut v,"link",if row.link { "✓ Link and send local edits" } else { "Link existing tree" },.Pick { action: 5, index: i })
                                     if !row.link { v.text("separate","Default: separate copy",muted) }
+                                }
+                            }
+                            if pick.online && !pick.busy && (row.saved || row.link) && s.auto_sync.conflicts.contains(row.remote.id) {
+                                v.row("conflict",ui.Box { gap: 12.0,align: .Center }) { mut v =>
+                                    v.text("paused","Sync paused · Profile conflict",accent)
+                                    v.space()
+                                    press(mut v,"review","Resolve conflicts",.Review(.Open(i)))
                                 }
                             }
                             if row.selected && pick.online {

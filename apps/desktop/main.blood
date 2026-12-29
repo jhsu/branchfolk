@@ -18,6 +18,7 @@ priv enum Msg {
     Manage
     Library { action: LibraryAction }
     Pick { action: u64, index: u64 }
+    Review { action: ReviewAction }
     Transfer
     AutoSync
     CheckLink { attempt: u64 }
@@ -271,6 +272,7 @@ priv fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .Manage => ()
         .Library { .. } => ()
         .Pick { .. } => ()
+        .Review { .. } => ()
         .Transfer => ()
         .AutoSync => ()
         .CheckLink(_) => ()

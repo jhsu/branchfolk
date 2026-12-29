@@ -24,6 +24,8 @@ priv struct Choice {
 }
 
 priv struct Picker {
+    comparing: bool = false
+    conflicts: Vec<ProfileConflict> = []
     creating: bool = false
     title: str = ""
     person: str = ""
