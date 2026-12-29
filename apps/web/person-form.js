@@ -184,6 +184,7 @@ export function dateInput(parent,title,value="") {
           picker.focus()
         }
       },"calendar-button")
+      button.innerHTML='<svg aria-hidden="true" width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><rect x="3" y="5" width="18" height="16" rx="3"/><path d="M7 3v4m10-4v4M3 10h18M8 15h2m4 0h2"/></svg>'
       button.title="Choose "+title.toLowerCase()+" from calendar"
       button.setAttribute("aria-label",button.title)
     }
